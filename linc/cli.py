@@ -282,9 +282,12 @@ def run(
     ),
     append_dir: Optional[str] = typer.Option(
         None, "-a", "--append",
-        help="Append mode: directory of new genome FASTA files to add to the "
-             "existing results in -o. Can be used multiple times. Requires -i "
-             "to still match the original input set; mutually exclusive with --resume.",
+        help="Append mode: directory of one new batch of genome FASTA files to add to "
+             "the existing results in -o. Each invocation appends exactly one batch; to "
+             "add more batches, run the command again with another -a directory and the "
+             "same -o (chained append). Results in -o already include all previously "
+             "appended batches, so -i must always point to the original base dataset, "
+             "not to the merged set. Mutually exclusive with --resume.",
     ),
     resume: bool = typer.Option(
         False, "--resume",
@@ -363,8 +366,11 @@ def run(
         5, "--mcl-min-component-size",
         help="Connected components with fewer genes than this value skip MCL refinement and "
              "are output directly as a single family; only components with size >= this "
-             "value are refined by MCL. Must be >= 1 (1 skips nothing but singletons are "
-             "never sent to MCL anyway; 2 reproduces the old behaviour).",
+             "value are refined by MCL. Size is counted in representative genes: with "
+             "--family-mode collapsed, genes collapsed into an anchor are not counted "
+             "(they are attached to their anchor's family in the final output). "
+             "Must be >= 1 (1 means no component is skipped; 2 reproduces the old "
+             "behaviour where only singletons skip MCL).",
     ),
     edge_weight_mode: str = typer.Option(
         "identity_x_coverage", "--edge-weight-mode",

@@ -131,6 +131,13 @@ Add newly sequenced genomes into an existing clustering result without full re-c
 linc run -i /path/to/genomes -a /path/to/new_genomes -o output/
 ```
 
+Each invocation appends exactly one batch. Appends can be chained by running the command again with another `-a` directory: `-i` must always keep pointing to the original base dataset (A), while `-o` already contains all previously appended batches.
+
+```bash
+linc run -i A -a B -o out    # append B       -> A+B
+linc run -i A -a C -o out    # append C again -> A+B+C
+```
+
 ### 4. Pan-Genome Analysis (`linc pan`)
 
 Generate presence/absence matrix and core/accessory genome partition summary:
@@ -149,7 +156,7 @@ linc pan -g output/Orthogroups.txt -m output/gene_genome.tsv -o output/pan_genom
 | :--- | :--- | :--- |
 | `-i, --input-dir` | *Required* | Directory containing historical/base FASTA genomes |
 | `-o, --output-dir` | *Required* | Working directory for state cache and final output |
-| `-a, --append` | `None` | Directory containing new genomes to append incrementally |
+| `-a, --append` | `None` | Directory containing one new batch of genomes to append incrementally (one batch per invocation; chain by re-running with another `-a` and the same `-o`; `-i` stays the base dataset) |
 | `--resume / --no-resume` | `False` | Resume execution from existing checkpoint state |
 | `--force / --no-force` | `False` | Force rerun on parameter mismatch during resume/append |
 | `--aligner` | `mmseqs` | Aligner backend: `mmseqs` or `diamond` |
@@ -161,7 +168,7 @@ linc pan -g output/Orthogroups.txt -m output/gene_genome.tsv -o output/pan_genom
 | `--max-per-cluster` | `5` | Maximum number of representatives allowed per local cluster |
 | `--edge-completion-mode` | `representative_member` | SSN edge mode: `none`, `representative_member`, or `full` |
 | `--inflation` | `1.5` | MCL inflation parameter (-I) for family refinement |
-| `--mcl-min-component-size` | `5` | Connected components with fewer genes than this value skip MCL and are output directly as one family (`size < N` skipped, `size >= N` refined by MCL); must be >= 1, `2` reproduces the previous behaviour (only singletons skipped) |
+| `--mcl-min-component-size` | `5` | Connected components with fewer genes than this value skip MCL and are output directly as one family (`size < N` skipped, `size >= N` refined by MCL); must be >= 1, `2` reproduces the previous behaviour (only singletons skipped). Size is counted in representative genes: with `--family-mode collapsed`, genes collapsed into an anchor are not counted (they join their anchor's family in the output) |
 | `--edge-weight-mode` | `identity_x_coverage` | SSN edge weight mode: `identity`, `coverage`, `identity_x_coverage`, `bitscore` |
 
 ### `linc pan` Parameters

@@ -12,7 +12,9 @@
        - 连通分量基因数 < `mcl_min_component_size`(默认 5, 2026-11-25 与用户
          确认, CLI `--mcl-min-component-size`): 不调用 mcl, 整个分量直接作为
          一个家族输出(含 size=1 的孤立节点: 无边输入对 mcl 没有意义,
-         与用户确认)。
+         与用户确认)。计数口径为"代表基因数"(2026-11-29 与用户确认):
+         collapsed 模式下被折叠基因已从图中去除、不计入 size, 最终随锚点
+         所在家族输出。
        - 其余连通分量(size >= `mcl_min_component_size`): 调用
          `ClusteringPort.cluster(subgraph, inflation=...)`
          (生产环境传入 `MCLClustering`), 得到的每个子簇生成一个
@@ -113,7 +115,8 @@ class FamilyRefineStage:
             if len(component_nodes) < self._mcl_min_component_size:
                 # 小连通分量(含无边的孤立节点): 不调用 mcl, 整个分量直接
                 # 作为一个家族(孤立节点与用户确认于 2026-10-02, 阈值参数化
-                # 与用户确认于 2026-11-25)。
+                # 与用户确认于 2026-11-25)。这里的 size 是图中的代表基因数,
+                # collapsed 模式下不含被折叠基因(口径与用户确认于 2026-11-29)。
                 family_specs.append((component_id, set(component_nodes)))
                 n_skipped_components += 1
                 continue
