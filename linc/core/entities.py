@@ -154,6 +154,13 @@ class SSNEdge:
     权重采用"存储原始度量值 + 按需惰性计算"的设计(2026-10-02 与用户确认):
     identity/coverage/bitscore 三个原始值随边一起存储,不固化成单一权重数字,
     便于后续(如 MCL 细分阶段)按需切换权重公式而无需重新构建 SSN。
+
+    coverage 口径说明(代码深度检查问题10, 2026-11-29 与用户确认: 只补文档, 不统一口径):
+    `--cov-mode` 只作用于"纳入判据"(`passes_inclusion_cutoff`, 决定一次比对是否成边)。
+    边上存储的 `coverage` 固定取 `min(query_cover, subject_cover)`(即 `AlignmentResult.coverage`),
+    由它派生的 MCL 边权、高置信判定(`cutoff_c`)、折叠(collapse)筛选也都固定用该双向最小值。
+    cov-mode=0(默认)时二者等价; cov-mode=1/2 下后者比纳入判据更严格(方向是保守的,
+    不会产生错边), 即可能出现"通过纳入判据成边, 但 coverage 低于 cutoff_c"的边。
     """
 
     source: str

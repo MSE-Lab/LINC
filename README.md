@@ -164,7 +164,7 @@ linc pan -g output/Orthogroups.txt -m output/gene_genome.tsv -o output/pan_genom
 | `--cutoff-i` | `0.5` | Loose similarity threshold for intra-genome candidate grouping |
 | `--cutoff-ii` | `0.8` | Strict high-confidence threshold for representative joining |
 | `--cutoff-c` | `0.5` | Coverage cutoff for high-confidence match decisions |
-| `--cov-mode` | `2` | Coverage mode: `0` (bidirectional), `1` (target), `2` (query) |
+| `--cov-mode` | `0` | Coverage mode for the inclusion criterion: `0` (bidirectional, min of query/subject), `1` (target), `2` (query). Edge coverage, MCL edge weights, high-confidence decisions and collapse filtering always use `min(query, subject)` coverage; with modes 1/2 these are stricter than the inclusion criterion |
 | `--max-per-cluster` | `5` | Maximum number of representatives allowed per local cluster |
 | `--edge-completion-mode` | `representative_member` | SSN edge mode: `none`, `representative_member`, or `full` |
 | `--inflation` | `1.5` | MCL inflation parameter (-I) for family refinement |

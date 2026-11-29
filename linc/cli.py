@@ -307,7 +307,11 @@ def run(
     cov_mode: int = typer.Option(
         0, "--cov-mode",
         help="Coverage mode (as in mmseqs2 --cov-mode): "
-             "0=min of query/subject coverage (default), 1=subject only, 2=query only.",
+             "0=min of query/subject coverage (default), 1=subject only, 2=query only. "
+             "This only applies to the inclusion criterion (whether a hit forms an edge). "
+             "The coverage stored on SSN edges, MCL edge weights, high-confidence decisions "
+             "and collapse filtering always use min(query, subject) coverage, so with modes 1/2 "
+             "they are stricter than the inclusion criterion.",
     ),
     max_per_cluster: int = typer.Option(
         5, "--max-per-cluster", help="Maximum number of representatives per local cluster."
