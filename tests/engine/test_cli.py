@@ -967,6 +967,57 @@ def test_run_append_duplicate_sequence_id_with_history_exits_with_error(tmp_path
     assert load_summary["total_genomes"] == 1
 
 
+# ---- 序列内容校验(代码深度检查问题17, 2026-11-29 与用户确认): 非法字符即中断 ----
+
+def test_run_invalid_sequence_characters_exit_with_error(tmp_path):
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV"), ("badseq", "MK-VL")])
+    output_dir = tmp_path / "out"
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 1
+    message = result.stdout + (result.stderr or "")
+    assert "badseq" in message
+    assert "非法字符" in message
+    assert not (output_dir / "Orthogroups.txt").exists()
+
+
+def test_run_trailing_star_is_cleaned_and_run_succeeds(tmp_path):
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV*"), ("g2", "mkl")])
+    output_dir = tmp_path / "out"
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+
+
+def test_run_append_invalid_sequence_exits_with_error_and_keeps_history(tmp_path):
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV")])
+    output_dir = tmp_path / "out"
+
+    first = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+    assert first.exit_code == 0
+
+    append_dir = tmp_path / "append"
+    append_dir.mkdir()
+    _write_fasta(str(append_dir / "genome02.faa"), [("g2", "MK*VL")])
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-o", str(output_dir), "-a", str(append_dir)],
+    )
+
+    assert result.exit_code == 1
+    assert "g2" in result.stdout + (result.stderr or "")
+    load_summary = json.loads((output_dir / "load_summary.json").read_text(encoding="utf-8"))
+    assert load_summary["total_genomes"] == 1
+
+
 # ---- 已有历史状态时拒绝无标志重跑(2026-11-26 与用户确认, --force 语义不变) ----
 
 def _first_run(tmp_path):

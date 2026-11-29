@@ -8,6 +8,7 @@ from linc.engine.genome_load_stage import (
     DuplicateSequenceIdError,
     GenomeIdConflictError,
     GenomeLoadStage,
+    InvalidSequenceError,
     build_input_signature,
     discover_fasta_files,
 )
@@ -412,3 +413,186 @@ def test_build_input_signature_changes_when_file_content_and_size_change(tmp_pat
 
     assert sig_before != sig_after
     assert sig_before[0][0] == sig_after[0][0] == "genome01.faa"
+
+
+# ---- 序列内容规范化与校验(代码深度检查问题17, 2026-11-29 与用户确认主方案) ----
+
+def test_trailing_star_is_stripped(tmp_path):
+    file_path = tmp_path / "star.faa"
+    _write_fasta(str(file_path), [("g1", "MKVL*"), ("g2", "MKV")])
+
+    gene = GenomeLoadStage().run([str(file_path)])["G00001"].genes[0]
+
+    assert gene.sequence == "MKVL"
+    assert gene.length == 4
+
+
+def test_only_one_trailing_star_is_stripped_so_double_star_is_invalid(tmp_path):
+    file_path = tmp_path / "double_star.faa"
+    _write_fasta(str(file_path), [("g1", "MKVL**")])
+
+    with pytest.raises(InvalidSequenceError) as exc_info:
+        GenomeLoadStage().run([str(file_path)])
+
+    assert exc_info.value.issues == [("double_star", "g1", "*")]
+
+
+def test_lowercase_is_uppercased(tmp_path):
+    file_path = tmp_path / "lower.faa"
+    _write_fasta(str(file_path), [("g1", "mkvlaq")])
+
+    gene = GenomeLoadStage().run([str(file_path)])["G00001"].genes[0]
+
+    assert gene.sequence == "MKVLAQ"
+
+
+def test_internal_whitespace_is_removed(tmp_path):
+    file_path = tmp_path / "ws.faa"
+    file_path.write_text(">g1\nMKV LA\tQ\nST\n", encoding="utf-8")
+
+    gene = GenomeLoadStage().run([str(file_path)])["G00001"].genes[0]
+
+    assert gene.sequence == "MKVLAQST"
+    assert gene.length == 8
+
+
+def test_normalization_logs_summary_warning(tmp_path, caplog):
+    file_path = tmp_path / "norm.faa"
+    _write_fasta(str(file_path), [("g1", "mkv*"), ("g2", "MKL")])
+
+    with caplog.at_level("WARNING"):
+        GenomeLoadStage().run([str(file_path)])
+
+    assert any("序列已自动规范化" in r.getMessage() for r in caplog.records)
+
+
+def test_clean_input_does_not_log_normalization_warning(tmp_path, caplog):
+    file_path = tmp_path / "clean.faa"
+    _write_fasta(str(file_path), [("g1", "MKV"), ("g2", "MKL")])
+
+    with caplog.at_level("WARNING"):
+        GenomeLoadStage().run([str(file_path)])
+
+    assert not any("序列已自动规范化" in r.getMessage() for r in caplog.records)
+
+
+def test_middle_star_raises_invalid_sequence_error(tmp_path):
+    file_path = tmp_path / "mid.faa"
+    _write_fasta(str(file_path), [("ok", "MKV"), ("bad", "MK*VL")])
+
+    with pytest.raises(InvalidSequenceError) as exc_info:
+        GenomeLoadStage().run([str(file_path)])
+
+    assert exc_info.value.issues == [("mid", "bad", "*")]
+    message = str(exc_info.value)
+    assert "mid" in message and "bad" in message and "'*'" in message
+
+
+@pytest.mark.parametrize("bad_seq, bad_chars", [("MK-VL", "-"), ("MK.VL", "."), ("MK1VL", "1")])
+def test_illegal_characters_raise_invalid_sequence_error(tmp_path, bad_seq, bad_chars):
+    file_path = tmp_path / "illegal.faa"
+    _write_fasta(str(file_path), [("g1", bad_seq)])
+
+    with pytest.raises(InvalidSequenceError) as exc_info:
+        GenomeLoadStage().run([str(file_path)])
+
+    assert exc_info.value.issues == [("illegal", "g1", bad_chars)]
+
+
+def test_extended_alphabet_bzjxuo_is_accepted(tmp_path):
+    file_path = tmp_path / "ext.faa"
+    _write_fasta(str(file_path), [("g1", "MKBZJXUO")])
+
+    gene = GenomeLoadStage().run([str(file_path)])["G00001"].genes[0]
+
+    assert gene.sequence == "MKBZJXUO"
+
+
+def test_non_ascii_character_is_invalid_not_uppercased_into_valid(tmp_path):
+    # 'ß'.upper() == 'SS' 会把非法字符变合法, 非 ASCII 序列不得做大写转换。
+    file_path = tmp_path / "nonascii.faa"
+    _write_fasta(str(file_path), [("g1", "MKß")])
+
+    with pytest.raises(InvalidSequenceError) as exc_info:
+        GenomeLoadStage().run([str(file_path)])
+
+    assert exc_info.value.issues == [("nonascii", "g1", "ß")]
+
+
+def test_invalid_sequences_are_collected_across_genomes(tmp_path):
+    path_a = tmp_path / "a.faa"
+    path_b = tmp_path / "b.faa"
+    _write_fasta(str(path_a), [("a1", "MK1"), ("a2", "MKL")])
+    _write_fasta(str(path_b), [("b1", "M-K")])
+
+    with pytest.raises(InvalidSequenceError) as exc_info:
+        GenomeLoadStage().run([str(path_a), str(path_b)])
+
+    assert exc_info.value.issues == [("a", "a1", "1"), ("b", "b1", "-")]
+
+
+def test_invalid_sequence_error_message_truncates_long_lists(tmp_path):
+    file_path = tmp_path / "many_bad.faa"
+    _write_fasta(str(file_path), [(f"id{i}", "MK1") for i in range(15)])
+
+    with pytest.raises(InvalidSequenceError) as exc_info:
+        GenomeLoadStage().run([str(file_path)])
+
+    assert len(exc_info.value.issues) == 15
+    assert "另有 5 条未列出" in str(exc_info.value)
+
+
+def test_invalid_sequence_with_empty_header_reports_record_position(tmp_path):
+    file_path = tmp_path / "nohdr.faa"
+    file_path.write_text(">\nMK1\n", encoding="utf-8")
+
+    with pytest.raises(InvalidSequenceError) as exc_info:
+        GenomeLoadStage().run([str(file_path)])
+
+    assert exc_info.value.issues == [("nohdr", "第 1 条记录", "1")]
+
+
+def test_sequence_that_is_only_a_star_is_skipped_as_empty(tmp_path):
+    file_path = tmp_path / "onlystar.faa"
+    _write_fasta(str(file_path), [("g1", "*"), ("g2", "MKV")])
+
+    genome = GenomeLoadStage().run([str(file_path)])["G00001"]
+
+    assert [g.original_header for g in genome.genes] == ["g2"]
+    assert genome.genes[0].gene_id == "G00001|1"
+
+
+def test_nucleotide_like_genome_only_warns(tmp_path, caplog):
+    file_path = tmp_path / "dna.faa"
+    _write_fasta(str(file_path), [(f"g{i}", "ACGTACGTNN") for i in range(10)])
+
+    with caplog.at_level("WARNING"):
+        genome = GenomeLoadStage().run([str(file_path)])["G00001"]
+
+    assert genome.status == GenomeStatus.LOADED
+    assert any("疑似核酸序列" in r.getMessage() for r in caplog.records)
+
+
+def test_protein_genome_does_not_trigger_nucleotide_warning(tmp_path, caplog):
+    file_path = tmp_path / "prot.faa"
+    _write_fasta(str(file_path), [(f"g{i}", "MKVLAQSTRY") for i in range(10)])
+
+    with caplog.at_level("WARNING"):
+        GenomeLoadStage().run([str(file_path)])
+
+    assert not any("疑似核酸序列" in r.getMessage() for r in caplog.records)
+
+
+def test_non_utf8_file_marks_failed_and_others_load(tmp_path):
+    bad_path = tmp_path / "bad_encoding.faa"
+    bad_path.write_bytes(b">g1\xff\xfe\nMKV\n")
+    good_path = tmp_path / "good.faa"
+    _write_fasta(str(good_path), [("g2", "MKV")])
+
+    result = GenomeLoadStage().run([str(bad_path), str(good_path)])
+
+    bad = next(g for g in result.values() if g.source_file_name == "bad_encoding")
+    good = next(g for g in result.values() if g.source_file_name == "good")
+    assert bad.status == GenomeStatus.FAILED
+    assert bad.genes == []
+    assert good.status == GenomeStatus.LOADED

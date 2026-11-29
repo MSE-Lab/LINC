@@ -41,6 +41,7 @@ from .core.entities import (
 from .engine.genome_load_stage import (
     DuplicateSequenceIdError,
     GenomeIdConflictError,
+    InvalidSequenceError,
     build_input_signature,
     discover_fasta_files,
 )
@@ -706,7 +707,11 @@ def run(
             else:
                 logger.info("开始加载基因组, 共发现 %d 个候选文件", len(genome_files))
                 result = pipeline.run(genome_files)
-        except (GenomeIdConflictError, DuplicateSequenceIdError) as exc:
+        except (
+            GenomeIdConflictError,
+            DuplicateSequenceIdError,
+            InvalidSequenceError,
+        ) as exc:
             typer.secho(str(exc), fg=typer.colors.RED, err=True)
             raise typer.Exit(code=1)
         except (StateCorruptedError, IndexMissingError, ConfigMismatchError) as exc:

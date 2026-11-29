@@ -107,6 +107,8 @@ Given a directory of protein FASTA files (`.fa`, `.fasta`, `.faa`).
 
 > **Input convention:** the sequence ID (the token of the FASTA header before the first whitespace) must be **unique both within each genome and across all genomes** (including previously processed genomes when using `-a/--append`), and must not be empty. Otherwise `linc run` aborts at the first stage and lists the offending IDs. Prefixing the header with the genome name (e.g. `>GCA_000005845.2|ORF_00001 ...`) is the recommended way to guarantee this.
 
+> **Sequence content:** sequences are normalized losslessly while loading (upper-cased, internal whitespace removed, a single trailing `*` stop codon stripped; a summary warning is logged). After normalization only the 20 standard amino acids plus `B Z J X U O` are allowed; any other character (including a `*` in the middle of a sequence) aborts `linc run` at the first stage and lists up to 10 offending sequences. A genome in which more than 90% of the sequences consist only of `A C G T U N` triggers a "suspected nucleotide sequences" warning (not an error). A FASTA file that is not valid UTF-8 is marked as failed and skipped with a warning, while the other files continue to load. Genomes already stored in an existing `.linc_work` are not re-validated.
+
 ```bash
 # Standard run using MMseqs2 backend
 linc run -i /path/to/genomes -o output/ --aligner mmseqs --threads 8

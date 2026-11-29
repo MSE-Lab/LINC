@@ -16,6 +16,11 @@
        时与历史基因组)全局唯一, 且不允许空 header; 否则抛出
        DuplicateSequenceIdError 中断整个流程(2026-11-26 与用户确认, 取代原先
        基因组内重复仅 warning + 回填时加 #序号 消歧的做法)。
+    5. 序列内容规范化与校验(代码深度检查问题17, 2026-11-29 与用户确认主方案):
+       无损规范化(转大写、去序列行内部空白、去末尾一个 '*'), 并汇总 warning;
+       规范化后仍含字母表(20 种标准氨基酸 + BZJXUO)之外的字符(含序列中间的 '*')
+       则抛出 InvalidSequenceError 中断; 某基因组超过 90% 的序列只由 ACGTUN 组成时
+       仅 warning "疑似核酸序列"; 非 UTF-8 文件按单文件失败处理(标记 FAILED)。
 
 不引入 biopython 等第三方依赖,使用标准库手写一个极简 FASTA 解析器。
 """
@@ -30,6 +35,12 @@ from ..core.entities import Gene, Genome, GenomeStatus
 logger = logging.getLogger(__name__)
 
 _FASTA_EXTENSIONS = ("*.fasta", "*.fa", "*.faa")
+
+# 合法序列字母表: 20 种标准氨基酸 + 歧义/特殊码 B Z J X U O。
+_VALID_RESIDUES = frozenset("ACDEFGHIKLMNPQRSTVWY" + "BZJXUO")
+# 疑似核酸检测用字符集与阈值: 超过该比例的序列只由这些字符组成则 warning。
+_NUCLEOTIDE_CHARS = frozenset("ACGTUN")
+_NUCLEOTIDE_SUSPECT_RATIO = 0.9
 
 
 class GenomeIdConflictError(ValueError):
@@ -91,6 +102,51 @@ class DuplicateSequenceIdError(ValueError):
             "序列 ID 校验失败, 已中断加载(基因组内与跨基因组的序列 ID 均须唯一且非空, "
             "建议给 header 加上基因组前缀, 如 '>基因组名|基因ID'): " + "; ".join(parts)
         )
+
+
+class InvalidSequenceError(ValueError):
+    """规范化后序列仍含字母表之外的字符(含序列中间的 '*')。
+
+    字母表为 20 种标准氨基酸加 BZJXUO。程序不自行猜测如何修复, 直接中断,
+    要求用户清洗输入后重新运行(代码深度检查问题17, 2026-11-29 与用户确认)。
+
+    Attributes:
+        issues: (基因组文件名, 序列 ID, 非法字符字符串) 列表, 按出现顺序。
+    """
+
+    def __init__(self, issues: List[Tuple[str, str, str]]) -> None:
+        self.issues = issues
+        shown = issues[:_MAX_REPORTED_ID_ISSUES]
+        detail = "; ".join(
+            f"{name}: {seq_id} 含非法字符 {chars!r}" for name, seq_id, chars in shown
+        )
+        more = len(issues) - len(shown)
+        suffix = f" ...(另有 {more} 条未列出)" if more > 0 else ""
+        super().__init__(
+            f"序列内容校验失败, 已中断加载(共 {len(issues)} 条序列含非法字符; 合法字符为 "
+            f"20 种标准氨基酸及 BZJXUO, 末尾的单个 '*' 会被自动去除, 序列中间不允许 '*'; "
+            f"请清洗输入后重新运行): {detail}{suffix}"
+        )
+
+
+def _normalize_sequence(sequence: str) -> Tuple[str, bool, bool, bool]:
+    """无损规范化一条序列, 返回 (规范化序列, 是否去过空白, 是否转过大写, 是否去过末尾*)。
+
+    非 ASCII 序列不做大写转换(避免如 'ß'.upper() == 'SS' 把非法字符变合法),
+    交给后续字母表校验拦截。
+    """
+    compact = "".join(sequence.split())
+    stripped_ws = len(compact) != len(sequence)
+    uppercased = False
+    if compact.isascii():
+        upper = compact.upper()
+        uppercased = upper != compact
+        compact = upper
+    stripped_star = False
+    if compact.endswith("*"):
+        compact = compact[:-1]
+        stripped_star = True
+    return compact, stripped_ws, uppercased, stripped_star
 
 
 def discover_fasta_files(directory: str) -> List[str]:
@@ -220,12 +276,18 @@ class GenomeLoadStage:
 
         next_code_num = self._next_code_number(existing_genomes)
         result: Dict[str, Genome] = {}
+        invalid_issues: List[Tuple[str, str, str]] = []
         for file_path in sorted(genome_files, key=self._extract_source_file_name):
             source_file_name = self._extract_source_file_name(file_path)
             genome_id = self._format_genome_code(next_code_num)
             next_code_num += 1
-            genome = self._load_single_genome(genome_id, source_file_name, file_path)
+            genome = self._load_single_genome(
+                genome_id, source_file_name, file_path, invalid_issues
+            )
             result[genome_id] = genome
+        if invalid_issues:
+            logger.error("序列内容校验失败: %d 条序列含非法字符, 中断加载", len(invalid_issues))
+            raise InvalidSequenceError(invalid_issues)
         self._check_sequence_id_uniqueness(result, existing_genomes)
         self._log_summary(result)
         return result
@@ -323,7 +385,18 @@ class GenomeLoadStage:
         source_file_name, _ = os.path.splitext(base_name)
         return source_file_name
 
-    def _load_single_genome(self, genome_id: str, source_file_name: str, file_path: str) -> Genome:
+    def _load_single_genome(
+        self,
+        genome_id: str,
+        source_file_name: str,
+        file_path: str,
+        invalid_issues: Optional[List[Tuple[str, str, str]]] = None,
+    ) -> Genome:
+        """解析单个基因组文件。含非法字符的序列不在此处中断, 而是追加到
+        `invalid_issues`, 由 run() 在全部文件处理完后统一抛出 InvalidSequenceError。
+        """
+        if invalid_issues is None:
+            invalid_issues = []
         if not os.path.isfile(file_path):
             logger.warning(
                 "基因组文件不存在,跳过并标记为 FAILED: genome_id=%s file_path=%s",
@@ -338,8 +411,33 @@ class GenomeLoadStage:
             )
 
         genes: List[Gene] = []
+        n_stripped_ws = n_uppercased = n_stripped_star = 0
+        n_nucleotide_like = 0
         try:
-            for local_id, (header, sequence) in enumerate(_parse_fasta(file_path), start=1):
+            for header, raw_sequence in _parse_fasta(file_path):
+                local_id = len(genes) + 1
+                sequence, stripped_ws, uppercased, stripped_star = _normalize_sequence(
+                    raw_sequence
+                )
+                n_stripped_ws += stripped_ws
+                n_uppercased += uppercased
+                n_stripped_star += stripped_star
+                if not sequence:
+                    logger.warning(
+                        "FASTA 记录规范化后序列为空,已跳过: file_path=%s header=%r",
+                        file_path, header,
+                    )
+                    continue
+                residues = set(sequence)
+                invalid_chars = residues - _VALID_RESIDUES
+                if invalid_chars:
+                    seq_id = header.split()[0] if header else f"第 {local_id} 条记录"
+                    invalid_issues.append(
+                        (source_file_name, seq_id, "".join(sorted(invalid_chars)))
+                    )
+                    continue
+                if residues <= _NUCLEOTIDE_CHARS:
+                    n_nucleotide_like += 1
                 gene_id = f"{genome_id}|{local_id}"
                 # original_header 取 header 第一个空白前的 token, 与 OrthoFinder
                 # 习惯一致(2026-10-03 与用户确认"方案B"), 用于最终结果回填为
@@ -354,9 +452,11 @@ class GenomeLoadStage:
                         original_header=original_header,
                     )
                 )
-        except OSError:
+        except (OSError, UnicodeDecodeError):
+            # UnicodeDecodeError 不是 OSError 子类: 非 UTF-8 文件按单文件失败处理,
+            # 不用 errors="replace" 以免静默改写序列 ID(问题17, 2026-11-29 与用户确认)。
             logger.warning(
-                "基因组文件读取失败,标记为 FAILED: genome_id=%s file_path=%s",
+                "基因组文件读取失败(含非 UTF-8 编码),标记为 FAILED: genome_id=%s file_path=%s",
                 genome_id, file_path, exc_info=True,
             )
             return Genome(
@@ -378,6 +478,19 @@ class GenomeLoadStage:
                 source_file_name=source_file_name,
                 genes=[],
                 status=GenomeStatus.FAILED,
+            )
+
+        if n_stripped_ws or n_uppercased or n_stripped_star:
+            logger.warning(
+                "序列已自动规范化: genome_id=%s file_path=%s 去除内部空白 %d 条, "
+                "小写转大写 %d 条, 去除末尾 '*' %d 条",
+                genome_id, file_path, n_stripped_ws, n_uppercased, n_stripped_star,
+            )
+        if n_nucleotide_like / len(genes) > _NUCLEOTIDE_SUSPECT_RATIO:
+            logger.warning(
+                "疑似核酸序列(%d/%d 条序列仅由 ACGTUN 组成, LINC 需要蛋白序列): "
+                "genome_id=%s file_path=%s",
+                n_nucleotide_like, len(genes), genome_id, file_path,
             )
 
         return Genome(
