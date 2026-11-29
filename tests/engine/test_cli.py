@@ -19,6 +19,7 @@ from linc.cli import app
 # monkeypatch 为 MockAligner lambda 之后才读取、从而拿到被替换后的版本
 # (2026-10-02 修复: test_run_invalid_aligner_exits_with_error 曾因此失效)。
 _real_build_aligner = cli_module._build_aligner
+_real_build_clustering = cli_module._build_clustering
 
 runner = CliRunner()
 
@@ -1133,3 +1134,129 @@ def test_run_resume_and_append_are_not_blocked_by_existing_state_check(tmp_path)
         app, ["run", "-i", str(input_dir), "-o", str(output_dir), "-a", str(append_dir)]
     )
     assert appended.exit_code == 0
+
+
+
+# ---- --tool-timeout(第二轮审查第3条, 2026-11-29 与用户确认) ----
+
+def _make_timeout_input(tmp_path):
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV"), ("g2", "MKVLA")])
+    return input_dir, tmp_path / "out"
+
+
+def _capture_builder_timeouts(monkeypatch):
+    captured = {}
+
+    def _fake_aligner(*args, **kwargs):
+        captured["aligner"] = kwargs.get("tool_timeout")
+        return MockAligner()
+
+    def _fake_clustering(*args, **kwargs):
+        captured["clustering"] = kwargs.get("tool_timeout")
+        return UnionFindClustering()
+
+    monkeypatch.setattr(cli_module, "_build_aligner", _fake_aligner)
+    monkeypatch.setattr(cli_module, "_build_clustering", _fake_clustering)
+    return captured
+
+
+def test_run_tool_timeout_defaults_to_3600(tmp_path, monkeypatch):
+    input_dir, output_dir = _make_timeout_input(tmp_path)
+    captured = _capture_builder_timeouts(monkeypatch)
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0, result.stdout
+    assert captured == {"aligner": 3600, "clustering": 3600}
+
+
+def test_run_tool_timeout_custom_value_reaches_both_builders(tmp_path, monkeypatch):
+    input_dir, output_dir = _make_timeout_input(tmp_path)
+    captured = _capture_builder_timeouts(monkeypatch)
+
+    result = runner.invoke(
+        app,
+        ["run", "-i", str(input_dir), "-o", str(output_dir), "--tool-timeout", "7200"],
+    )
+
+    assert result.exit_code == 0, result.stdout
+    assert captured == {"aligner": 7200, "clustering": 7200}
+
+
+def test_run_tool_timeout_zero_is_accepted(tmp_path, monkeypatch):
+    input_dir, output_dir = _make_timeout_input(tmp_path)
+    captured = _capture_builder_timeouts(monkeypatch)
+
+    result = runner.invoke(
+        app,
+        ["run", "-i", str(input_dir), "-o", str(output_dir), "--tool-timeout", "0"],
+    )
+
+    assert result.exit_code == 0, result.stdout
+    assert captured == {"aligner": 0, "clustering": 0}
+
+
+def test_run_tool_timeout_negative_exits_with_error(tmp_path):
+    input_dir, output_dir = _make_timeout_input(tmp_path)
+
+    result = runner.invoke(
+        app,
+        ["run", "-i", str(input_dir), "-o", str(output_dir), "--tool-timeout", "-1"],
+    )
+
+    assert result.exit_code != 0
+    assert not output_dir.exists()
+
+
+def test_tool_timeout_can_differ_on_resume(tmp_path, monkeypatch):
+    """--tool-timeout 是纯运行时参数, 不进参数一致性校验: --resume 时可以与首次不同。"""
+    input_dir, output_dir = _make_timeout_input(tmp_path)
+
+    first = runner.invoke(
+        app,
+        ["run", "-i", str(input_dir), "-o", str(output_dir), "--tool-timeout", "100"],
+    )
+    assert first.exit_code == 0, first.stdout
+
+    captured = _capture_builder_timeouts(monkeypatch)
+    resumed = runner.invoke(
+        app,
+        ["run", "-i", str(input_dir), "-o", str(output_dir), "--resume",
+         "--tool-timeout", "9000"],
+    )
+
+    assert resumed.exit_code == 0, resumed.stdout
+    assert "different from" not in (resumed.stdout + (resumed.stderr or "")).lower()
+    assert captured["aligner"] == 9000
+
+
+def test_timeout_seconds_from_option_maps_zero_to_none():
+    assert cli_module._timeout_seconds_from_option(0) is None
+    assert cli_module._timeout_seconds_from_option(3600) == 3600
+
+
+@pytest.mark.parametrize("backend", ["mmseqs", "diamond"])
+def test_real_build_aligner_applies_tool_timeout_to_config(tmp_path, monkeypatch, backend):
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+
+    custom = _real_build_aligner(backend, 0, str(tmp_path), 1e-5, tool_timeout=7200)
+    unlimited = _real_build_aligner(backend, 0, str(tmp_path), 1e-5, tool_timeout=0)
+    default = _real_build_aligner(backend, 0, str(tmp_path), 1e-5)
+
+    assert custom._config.timeout_seconds == 7200
+    assert unlimited._config.timeout_seconds is None
+    assert default._config.timeout_seconds == 3600
+
+
+def test_real_build_clustering_applies_tool_timeout_to_config(tmp_path, monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+
+    custom = _real_build_clustering(str(tmp_path), tool_timeout=7200)
+    unlimited = _real_build_clustering(str(tmp_path), tool_timeout=0)
+    default = _real_build_clustering(str(tmp_path))
+
+    assert custom._config.timeout_seconds == 7200
+    assert unlimited._config.timeout_seconds is None
+    assert default._config.timeout_seconds == 3600

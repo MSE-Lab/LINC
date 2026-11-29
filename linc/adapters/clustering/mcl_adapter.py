@@ -118,7 +118,7 @@ class MCLClustering:
             raise RuntimeError(
                 f"mcl timed out (limit {self._config.timeout_seconds} s); "
                 "the graph may be too large or the tool may be stuck; raise "
-                "MCLConfig.timeout_seconds to extend the limit."
+                "--tool-timeout (CLI; 0 = no limit) or MCLConfig.timeout_seconds (Python API) to extend the limit."
             ) from exc
 
         return self._parse_output(output_path)

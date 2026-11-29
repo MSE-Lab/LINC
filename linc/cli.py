@@ -71,16 +71,33 @@ def _setup_logging(verbose: bool) -> None:
     )
 
 
-def _build_clustering(output_dir: str):
+def _timeout_seconds_from_option(tool_timeout: int) -> Optional[int]:
+    """`--tool-timeout` 取值转 Config.timeout_seconds: 0 表示不限时(None)。"""
+    return None if tool_timeout == 0 else tool_timeout
+
+
+def _build_clustering(output_dir: str, tool_timeout: int = 3600):
     """构造 MCLClustering 实例, 独立成函数以便测试通过 monkeypatch 注入假的
     聚类实现(与 `_build_aligner` 同样的理由: MCLClustering 要求本机已安装
     系统级 `mcl`, 单测环境不应该强依赖该外部二进制, 2026-10-02)。
+    `tool_timeout` 为单次外部调用的超时秒数, 0 表示不限时。
     """
     mcl_work_dir = os.path.join(output_dir, "linc_work", "mcl")
-    return MCLClustering(MCLConfig(work_dir=mcl_work_dir))
+    return MCLClustering(
+        MCLConfig(
+            work_dir=mcl_work_dir,
+            timeout_seconds=_timeout_seconds_from_option(tool_timeout),
+        )
+    )
 
 
-def _build_aligner(aligner_backend: str, threads: int, output_dir: str, evalue: float):
+def _build_aligner(
+    aligner_backend: str,
+    threads: int,
+    output_dir: str,
+    evalue: float,
+    tool_timeout: int = 3600,
+):
     """根据 --aligner 取值构造真实比对后端实例。
 
     独立成函数以便测试通过 monkeypatch 注入 MockAligner(2026-10-02 与用户
@@ -88,12 +105,19 @@ def _build_aligner(aligner_backend: str, threads: int, output_dir: str, evalue: 
     test_cli.py 对这类集成测试改为 monkeypatch 本函数, 而不是新增隐藏的
     CLI 后门参数)。取值非法时返回 None, 由调用方负责报错退出。
     """
+    timeout_seconds = _timeout_seconds_from_option(tool_timeout)
     if aligner_backend == "mmseqs":
         work_dir = os.path.join(output_dir, "linc_work", "mmseqs_db")
-        return MMseqsAligner(MMseqsConfig(threads=threads, work_dir=work_dir, evalue=evalue))
+        return MMseqsAligner(MMseqsConfig(
+            threads=threads, work_dir=work_dir, evalue=evalue,
+            timeout_seconds=timeout_seconds,
+        ))
     if aligner_backend == "diamond":
         work_dir = os.path.join(output_dir, "linc_work", "diamond_db")
-        return DiamondAligner(DiamondConfig(threads=threads, work_dir=work_dir, evalue=evalue))
+        return DiamondAligner(DiamondConfig(
+            threads=threads, work_dir=work_dir, evalue=evalue,
+            timeout_seconds=timeout_seconds,
+        ))
     return None
 
 
@@ -335,6 +359,14 @@ def run(
              "permissive (more divergent homologs, slower); lower values are stricter "
              "(faster, fewer hits). This is a semantic parameter and affects results.",
     ),
+    tool_timeout: int = typer.Option(
+        3600, "--tool-timeout",
+        help="Time limit in seconds for EACH external tool call (mmseqs/diamond/mcl), not for "
+             "the whole run. 0 disables the limit. Raise it if a single large alignment or "
+             "MCL step legitimately takes longer than an hour. Pure runtime protection: it "
+             "does not affect results and may differ between runs (e.g. raise it on --resume "
+             "after a timeout).",
+    ),
     edge_completion_mode: str = typer.Option(
         "representative_member", "--edge-completion-mode",
         help="SSN edge completion strategy: none (representative-representative edges only), "
@@ -441,6 +473,12 @@ def run(
     if threads < 0:
         typer.secho(
             f"--threads must be >= 0, got: {threads}",
+            fg=typer.colors.RED, err=True,
+        )
+        raise typer.Exit(code=1)
+    if tool_timeout < 0:
+        typer.secho(
+            f"--tool-timeout must be >= 0 (0 means no limit), got: {tool_timeout}",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
@@ -551,7 +589,9 @@ def run(
 
     try:
         try:
-            aligner = _build_aligner(aligner_backend, threads, output_dir, evalue)
+            aligner = _build_aligner(
+                aligner_backend, threads, output_dir, evalue, tool_timeout=tool_timeout
+            )
         except RuntimeError as exc:
             # 工程审查问题4(2026-10-03 与用户确认): 缺失外部二进制(如 mmseqs/
             # diamond 未安装)时, 构造函数会抛出 RuntimeError, 这里统一兜底为
@@ -654,7 +694,7 @@ def run(
                 raise typer.Exit(code=1)
 
         try:
-            clustering_for_mcl = _build_clustering(output_dir)
+            clustering_for_mcl = _build_clustering(output_dir, tool_timeout=tool_timeout)
         except RuntimeError as exc:
             # 工程审查问题4(2026-10-03 与用户确认): 缺失外部二进制(如 mcl 未
             # 安装)时, 构造函数会抛出 RuntimeError, 这里统一兜底为干净的报错

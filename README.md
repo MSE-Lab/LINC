@@ -167,6 +167,7 @@ linc pan -g output/Orthogroups.txt -m output/gene_genome.tsv -o output/pan_genom
 | `--force / --no-force` | `False` | Force rerun on parameter mismatch during resume/append |
 | `--aligner` | `mmseqs` | Aligner backend: `mmseqs` or `diamond` |
 | `--threads` | `0` | Number of CPU threads (0 = auto-detect all cores) |
+| `--tool-timeout` | `3600` | Time limit in seconds for **each** external tool call (mmseqs/diamond/mcl), not for the whole run; `0` disables the limit. Raise it if a single large alignment or MCL step legitimately takes longer than an hour. Pure runtime protection: it does not affect results and may differ between runs (e.g. raise it on `--resume` after a timeout) |
 | `--cutoff-i` | `0.5` | Loose similarity threshold for intra-genome candidate grouping |
 | `--cutoff-ii` | `0.8` | Strict high-confidence threshold for representative joining |
 | `--cutoff-c` | `0.5` | Coverage cutoff for high-confidence match decisions |

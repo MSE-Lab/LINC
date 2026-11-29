@@ -157,7 +157,7 @@ class DiamondAligner:
                     raise RuntimeError(
                         f"diamond command timed out (limit {self._config.timeout_seconds} s); "
                         "the input may be too large or the tool may be stuck; raise "
-                        "DiamondConfig.timeout_seconds to extend the limit."
+                        "--tool-timeout (CLI; 0 = no limit) or DiamondConfig.timeout_seconds (Python API) to extend the limit."
                     ) from exc
 
             return self._parse_result_tsv(result_tsv)
@@ -298,7 +298,7 @@ class DiamondAligner:
             raise RuntimeError(
                 f"diamond makedb timed out (limit {self._config.timeout_seconds} s); "
                 "the input may be too large or the tool may be stuck; raise "
-                "DiamondConfig.timeout_seconds to extend the limit."
+                "--tool-timeout (CLI; 0 = no limit) or DiamondConfig.timeout_seconds (Python API) to extend the limit."
             ) from exc
         return db_path
 
@@ -384,7 +384,7 @@ class DiamondAligner:
             raise RuntimeError(
                 f"diamond command timed out (limit {self._config.timeout_seconds} s); "
                 "the input may be too large or the tool may be stuck; raise "
-                "DiamondConfig.timeout_seconds to extend the limit."
+                "--tool-timeout (CLI; 0 = no limit) or DiamondConfig.timeout_seconds (Python API) to extend the limit."
             ) from exc
 
         return self._parse_result_tsv(result_tsv)

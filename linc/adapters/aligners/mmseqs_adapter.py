@@ -165,7 +165,7 @@ class MMseqsAligner:
                 raise RuntimeError(
                     f"mmseqs easy-search timed out (limit {self._config.timeout_seconds} s); "
                     "the input may be too large or the tool may be stuck; raise "
-                    "MMseqsConfig.timeout_seconds to extend the limit."
+                    "--tool-timeout (CLI; 0 = no limit) or MMseqsConfig.timeout_seconds (Python API) to extend the limit."
                 ) from exc
 
             return self._parse_result_tsv(result_tsv)
@@ -289,7 +289,7 @@ class MMseqsAligner:
             raise RuntimeError(
                 f"mmseqs createdb timed out (limit {self._config.timeout_seconds} s); "
                 "the input may be too large or the tool may be stuck; raise "
-                "MMseqsConfig.timeout_seconds to extend the limit."
+                "--tool-timeout (CLI; 0 = no limit) or MMseqsConfig.timeout_seconds (Python API) to extend the limit."
             ) from exc
         return db_path
 
@@ -398,7 +398,7 @@ class MMseqsAligner:
                 raise RuntimeError(
                     f"mmseqs command timed out (limit {self._config.timeout_seconds} s); "
                     "the input may be too large or the tool may be stuck; raise "
-                    "MMseqsConfig.timeout_seconds to extend the limit."
+                    "--tool-timeout (CLI; 0 = no limit) or MMseqsConfig.timeout_seconds (Python API) to extend the limit."
                 ) from exc
 
         return self._parse_result_tsv(result_tsv)
