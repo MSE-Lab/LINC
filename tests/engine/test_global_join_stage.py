@@ -511,3 +511,106 @@ def test_touch_evalue_none_also_marks_strong_hits_as_touching():
     assert result.n_clusters_final == 1   # 正常合并, cutoff_ii 逻辑不受影响
     [cluster_id] = [c.cluster_id for c in result.global_lib.clusters if c.active]
     assert cluster_id in result.touching_map.get("g2", set())
+
+
+# ---------------------------------------------------------------------------
+# 代码深度检查问题8(2026-11-29 与用户确认): initial_touching_map 接续与重映射。
+# ---------------------------------------------------------------------------
+
+def _historical_lib_with_two_clusters():
+    """历史全局库: cluster_0 的代表 old|1(长度10), cluster_1 的代表 old|2(长度1000)。"""
+    from linc.core.entities import GlobalRepresentativeLibrary
+
+    lib = GlobalRepresentativeLibrary()
+    a = _gene("old", 1, length=10)
+    b = _gene("old", 2, length=1000)
+    lib.add_new_cluster("global|cluster_0", a)
+    lib.add_new_cluster("global|cluster_1", b)
+    return lib, a, b
+
+
+def test_initial_touching_map_is_merged_with_new_records():
+    # 历史条目应被保留, 并与本次新基因组的接触记录合并; 不修改调用方传入的对象。
+    lib, a, _b = _historical_lib_with_two_clusters()
+    new_gene = _gene("g1", 1, length=100)
+    genome, intra = _make_genome_and_intra("g1", [new_gene], [new_gene.gene_id])
+
+    aligner = MockAligner()
+    weak_hit = AlignmentResult(
+        query_id=a.gene_id, subject_id=new_gene.gene_id,
+        identity=0.1, query_cover=0.1, subject_cover=0.1,
+        evalue=1e-5, bitscore=10.0, alignment_length=10,
+    )
+    aligner.set_result(a.gene_id, new_gene.gene_id, weak_hit)
+
+    initial = {"hist": {"global|cluster_1"}}
+    result = _stage(aligner, cutoff_i=0.5, cutoff_c=0.0).run(
+        {"g1": genome}, {"g1": intra},
+        initial_global_lib=lib,
+        initial_cluster_counter=2,
+        initial_touching_map=initial,
+    )
+
+    assert result.touching_map["hist"] == {"global|cluster_1"}
+    assert result.touching_map["g1"] == {"global|cluster_0"}
+    assert initial == {"hist": {"global|cluster_1"}}   # 调用方对象未被修改
+
+
+def test_inherited_touching_entries_are_remapped_when_cluster_gets_merged():
+    # 历史条目指向的簇在本次被合并(旧簇 active=False)后, 应重映射到合并后的
+    # 现役簇; 多个旧簇并入同一新簇时自然去重。
+    lib, a, b = _historical_lib_with_two_clusters()
+    c = _gene("g3", 1, length=50)
+    genome_c, intra_c = _make_genome_and_intra("g3", [c], [c.gene_id])
+
+    aligner = MockAligner()
+    aligner.set_result(a.gene_id, c.gene_id, _result(a, c, 0.95))
+    aligner.set_result(b.gene_id, c.gene_id, _result(b, c, 0.95))
+
+    result = _stage(aligner, cutoff_i=0.5, cutoff_ii=0.8).run(
+        {"g3": genome_c}, {"g3": intra_c},
+        initial_global_lib=lib,
+        initial_cluster_counter=2,
+        initial_touching_map={
+            "hist1": {"global|cluster_0"},
+            "hist2": {"global|cluster_0", "global|cluster_1"},
+        },
+    )
+
+    [merged] = [cl for cl in result.global_lib.clusters if cl.active]
+    assert merged.cluster_id not in ("global|cluster_0", "global|cluster_1")
+    assert result.touching_map["hist1"] == {merged.cluster_id}
+    assert result.touching_map["hist2"] == {merged.cluster_id}
+
+
+def test_inherited_touching_entries_kept_when_cluster_not_merged():
+    # 未被合并的活跃簇、以及在库里查不到的 id 都应原样保留。
+    lib, _a, _b = _historical_lib_with_two_clusters()
+    new_gene = _gene("g1", 1, length=100)
+    genome, intra = _make_genome_and_intra("g1", [new_gene], [new_gene.gene_id])
+
+    result = _stage(MockAligner()).run(
+        {"g1": genome}, {"g1": intra},
+        initial_global_lib=lib,
+        initial_cluster_counter=2,
+        initial_touching_map={"hist": {"global|cluster_0", "global|cluster_999"}},
+    )
+
+    assert result.touching_map["hist"] == {"global|cluster_0", "global|cluster_999"}
+
+
+def test_without_initial_touching_map_behaviour_is_unchanged():
+    # 不传 initial_touching_map 时, 结果里只有本次新记录的条目(向后兼容)。
+    a = _gene("g1", 1, length=100)
+    b = _gene("g2", 1, length=100)
+    genome_a, intra_a = _make_genome_and_intra("g1", [a], [a.gene_id])
+    genome_b, intra_b = _make_genome_and_intra("g2", [b], [b.gene_id])
+
+    aligner = MockAligner()
+    aligner.set_result(a.gene_id, b.gene_id, _result(a, b, identity=0.9))
+
+    result = _stage(aligner, cutoff_i=0.5, cutoff_ii=0.8, cutoff_c=0.0).run(
+        {"g1": genome_a, "g2": genome_b}, {"g1": intra_a, "g2": intra_b}
+    )
+
+    assert set(result.touching_map) == {"g2"}

@@ -304,6 +304,7 @@ class Pipeline:
         initial_global_lib=None,
         initial_ssn_edges=None,
         initial_cluster_counter: int = 0,
+        initial_touching_map=None,
     ) -> IncrementalResult:
         config = self._config
         join_stage = GlobalJoinStage(
@@ -323,6 +324,7 @@ class Pipeline:
             initial_global_lib=initial_global_lib,
             initial_ssn_edges=initial_ssn_edges,
             initial_cluster_counter=initial_cluster_counter,
+            initial_touching_map=initial_touching_map,
         )
 
     def _run_ssn(
@@ -586,15 +588,13 @@ class Pipeline:
                 initial_global_lib=historical_join.global_lib,
                 initial_ssn_edges=historical_join.ssn_edges,
                 initial_cluster_counter=historical_join.cluster_counter,
+                initial_touching_map=historical_join.touching_map,
             )
-            # 已知局限(2026-10-04, 接触判据/纳入判据解耦设计方案, 与设计
-            # 方案第6节"本方案先做全量, append 留后续"一致): `_run_join`
-            # 只对本次新增基因组重新记录 touching_map, 历史 join_result 里
-            # 的 touching_map 不会被接续合并进来, 即 append 场景下"接触放宽"
-            # 只对新追加的基因组生效, 历史基因组之间的接触关系不会被补充
-            # 扩展。这不会产生错误结果(SSNBuilderStage 的纳入判据兜底依旧
-            # 生效), 只是收益打了折扣, 留待后续按需实现
-            # `initial_touching_map` 接续。
+            # 代码深度检查问题8(2026-11-29 与用户确认): 历史 join_result 的
+            # touching_map 接续传入, GlobalJoinStage 会与新基因组的接触记录合并,
+            # 并把已被合并失效的历史簇 id 重映射到现役簇(只处理历史条目), 避免
+            # append 后历史基因组的"接触放宽"丢失。--force 重算分支是从头全量
+            # 运行, 无需传入。
 
         collapse_map = self._collapse_map(merged_intra_results, join_result)
         complete_ssn = self._run_ssn(

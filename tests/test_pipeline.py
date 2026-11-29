@@ -747,3 +747,36 @@ def test_check_genome_indexes_message_differs_between_resume_and_append(tmp_path
         pipeline._check_genome_indexes(intra_results, action="append")
     with pytest.raises(ValueError):
         pipeline._check_genome_indexes(intra_results, action="bogus")
+
+
+def test_append_keeps_historical_touching_map_entries(tmp_path):
+    # 代码深度检查问题8(2026-11-29 与用户确认): append 不应丢失历史基因组的
+    # touching_map 条目, 新基因组的接触记录与之合并后一并保存。MockAligner 对
+    # 未预设的基因对也会生成默认命中, 故两个基因组的首次 run 就会产生接触记录。
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    file_a = input_dir / "gA.faa"
+    file_b = input_dir / "gB.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+    _write_fasta(str(file_b), [("y", "MKL")])
+
+    repo = FileRepository(str(tmp_path / "state"))
+    first = _make_pipeline(repo).run([str(file_a), str(file_b)])
+    historical_touching = {
+        genome_id: set(cluster_ids)
+        for genome_id, cluster_ids in first.join_result.touching_map.items()
+    }
+    assert historical_touching   # 前置条件: 首次运行确实记录了接触
+
+    append_dir = tmp_path / "append"
+    append_dir.mkdir()
+    file_c = append_dir / "gC.faa"
+    _write_fasta(str(file_c), [("z", "MKM")])
+    _make_pipeline(repo).append([str(file_c)])
+
+    saved = repo.load_join_result().touching_map
+    for genome_id, cluster_ids in historical_touching.items():
+        # 历史条目仍在; 这里各簇未被合并失效, 所以簇 id 保持不变。
+        assert saved[genome_id] == cluster_ids
+    # 新追加的基因组自己的接触记录也在。
+    assert set(saved) - set(historical_touching)

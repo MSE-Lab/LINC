@@ -87,12 +87,20 @@ class GlobalJoinStage:
         initial_global_lib: Optional[GlobalRepresentativeLibrary] = None,
         initial_ssn_edges: Optional[set] = None,
         initial_cluster_counter: int = 0,
+        initial_touching_map: Optional[Dict[str, Set[str]]] = None,
     ) -> IncrementalResult:
         """
         `initial_global_lib`/`initial_ssn_edges`/`initial_cluster_counter`
         (2026-10-02, 第8步 `--append` 设计): 若传入, 本次运行将在历史全局库
         基础上继续处理 `genomes`/`intra_results`(通常仅为新追加的基因组),
         而不是从空库开始; 省略时保持原有行为(从空库开始, 向后兼容)。
+
+        `initial_touching_map`(代码深度检查问题8, 2026-11-29 与用户确认):
+        历史 `IncrementalResult.touching_map`。传入时, 本次新记录的接触关系会
+        与之合并, 避免 append 丢失历史基因组的接触记录。历史条目里的簇 id
+        若已在本次或此前的合并中失效(active=False), 会在全部基因组处理完后
+        用"该旧簇的代表基因 -> 现役簇"重映射; 只重映射继承来的历史条目, 本次
+        新记录的条目保持原样(范围 A)。省略时行为与原来完全一致。
         """
         order = self._order_d_sort(intra_results)
         logger.info("Order-D 排序结果: %s", order)
@@ -101,6 +109,12 @@ class GlobalJoinStage:
         ssn_edges = set(initial_ssn_edges) if initial_ssn_edges is not None else set()
         self._cluster_counter = initial_cluster_counter
         self._touching_map = defaultdict(set)
+        # 继承来的历史条目单独保存(深拷贝, 不修改调用方传入的对象), 最后重映射
+        # 后再并入 self._touching_map。
+        inherited_touching: Dict[str, Set[str]] = {
+            genome_id: set(cluster_ids)
+            for genome_id, cluster_ids in (initial_touching_map or {}).items()
+        }
         total = len(order)
 
         for idx, genome_id in enumerate(order, start=1):
@@ -130,6 +144,9 @@ class GlobalJoinStage:
                 )
             )
 
+        if inherited_touching:
+            self._merge_inherited_touching(inherited_touching, global_lib)
+
         result = IncrementalResult(
             global_lib=global_lib,
             ssn_edges=ssn_edges,
@@ -145,6 +162,40 @@ class GlobalJoinStage:
             len(order), result.n_clusters_final, result.n_representatives_final,
         )
         return result
+
+    def _merge_inherited_touching(
+        self,
+        inherited: Dict[str, Set[str]],
+        global_lib: GlobalRepresentativeLibrary,
+    ) -> None:
+        """把继承来的历史 touching_map 重映射到现役簇后并入 self._touching_map。
+
+        簇 id 失效(被合并后 active=False)时, `merge_clusters` 会把旧簇每个
+        代表基因在 `gene_to_cluster` 中改指新簇, 且旧簇的 `representative_ids`
+        保留, 因此取旧簇任一代表(按字典序取最小, 保证确定性)反查即可得到
+        现役簇; 链式合并同样成立。解析不到时保留原 id, 由 SSNBuilderStage
+        照旧跳过。多个旧簇并入同一新簇时 Set 自然去重。
+        """
+        cluster_by_id: Dict[str, object] = {c.cluster_id: c for c in global_lib.clusters}
+        n_remapped = 0
+        for genome_id, cluster_ids in inherited.items():
+            for cluster_id in cluster_ids:
+                cluster = cluster_by_id.get(cluster_id)
+                resolved = cluster_id
+                if cluster is not None and not cluster.active:
+                    for rep_id in sorted(cluster.representative_ids):
+                        target_id = global_lib.gene_to_cluster.get(rep_id)
+                        target = cluster_by_id.get(target_id) if target_id else None
+                        if target is not None and target.active:
+                            resolved = target_id
+                            break
+                    if resolved != cluster_id:
+                        n_remapped += 1
+                self._touching_map[genome_id].add(resolved)
+        if n_remapped:
+            logger.info(
+                "继承的 touching_map 中有 %d 条失效簇记录被重映射到现役簇", n_remapped
+            )
 
     def _dump_hits(self, hits: List[AlignmentResult], tag: str) -> None:
         """把 cutoff 过滤前的全部原始 hit 追加落盘(调试出口, 不影响算法)。
