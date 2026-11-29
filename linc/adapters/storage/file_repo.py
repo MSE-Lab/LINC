@@ -9,7 +9,8 @@
 
 存储体积优化: 大规模(数百至上千基因组)场景下 `genomes.pkl`/`intra_results.pkl` 体积可能较大(前者存有全部基因序列, 后者存有 IntraGenomeStage
 全对全比对的全部原始结果以供下游免费复用), 为降低磁盘占用, 所有状态文件统一改为 gzip 压缩写入(序列/比对结果等高重复度文本数据压缩比通常可达 3-4 倍),
-不改变任何读取逻辑或数据结构本身。读取时优先按 gzip 解压, 若文件是本次改动之前写入的旧版非压缩 pickle 文件, 自动回退为直接 pickle 读取,
+不改变任何读取逻辑或数据结构本身。压缩级别固定为 `GZIP_COMPRESS_LEVEL`(默认 3, 低于 gzip 默认的 9): 状态文件在每个 Stage 结束时整体写出,
+级别 9 最慢而体积收益很小, 降低级别可明显缩短大数据集下的落盘耗时, 读取不受级别影响。读取时优先按 gzip 解压, 若文件是本次改动之前写入的旧版非压缩 pickle 文件, 自动回退为直接 pickle 读取,
 保持向后兼容(不强制用户手动迁移已有的 `linc_work/state/`)。
 
 多文件原子批量提交: `--append`需要一次性更新 genomes/intra_results/join_result/complete_ssn/families/config多个状态文件,
@@ -87,6 +88,9 @@ class FileRepository:
     # stem"变为"内部短编号(G00001...)", 属于本注释所述"新增字段"与"改变语义"两种触发条件, 故递增版本号。 递增至3(接触判据/纳入判据解耦设计方案):
     # IncrementalResult新增 touching_map 字段, 命中"新增字段"触发条件, 故递增版本号。
     SCHEMA_VERSION = 3
+
+    # 状态文件 gzip 压缩级别(1-9): 3 在速度与体积之间折中, 比 gzip 默认的 9 快数倍, 文件只略大。只影响写入, 读取不受影响, 不改变数据内容。
+    GZIP_COMPRESS_LEVEL = 3
 
     _FILES = {
         "genomes": "genomes.pkl",
@@ -183,7 +187,7 @@ class FileRepository:
         }
         with open(target_path, "wb") as raw:
             # 先关闭 gzip 层(写出尾部校验), 再对底层文件 flush + fsync。
-            with gzip.GzipFile(fileobj=raw, mode="wb") as gz:
+            with gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=self.GZIP_COMPRESS_LEVEL) as gz:
                 pickle.dump(wrapped, gz)
             raw.flush()
             os.fsync(raw.fileno())

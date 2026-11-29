@@ -647,3 +647,39 @@ def test_fsynced_files_are_valid_gzip_and_roundtrip(tmp_path):
         assert wrapped["__schema_version__"] == FileRepository.SCHEMA_VERSION
     assert FileRepository(str(state_dir)).load_config() == {"k": 3}
     assert not any(p.name.endswith((".tmp", ".new")) for p in state_dir.iterdir())
+
+
+def test_state_files_are_written_with_configured_gzip_level(tmp_path, monkeypatch):
+    seen_levels = []
+    real_gzip_file = gzip.GzipFile
+
+    class _RecordingGzipFile(real_gzip_file):
+        def __init__(self, *args, **kwargs):
+            if kwargs.get("mode") == "wb":
+                seen_levels.append(kwargs.get("compresslevel"))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(gzip, "GzipFile", _RecordingGzipFile)
+
+    state_dir = tmp_path / "state"
+    repo = FileRepository(str(state_dir))
+    repo.save_genomes({"g1": Genome(genome_id="g1", file_path="g1.faa")})
+    repo.commit_state_batch({"config": {"k": 1}})
+
+    assert FileRepository.GZIP_COMPRESS_LEVEL == 3
+    assert seen_levels == [FileRepository.GZIP_COMPRESS_LEVEL] * 2
+    assert FileRepository(str(state_dir)).load_config() == {"k": 1}
+
+
+def test_gzip_level_does_not_affect_reading_files_written_with_other_levels(tmp_path):
+    state_dir = tmp_path / "state"
+    repo = FileRepository(str(state_dir))
+    repo.save_genomes({"g1": Genome(genome_id="g1", file_path="g1.faa")})
+
+    path = state_dir / "genomes.pkl"
+    with gzip.open(path, "rb") as fh:
+        wrapped = pickle.load(fh)
+    with gzip.GzipFile(str(path), "wb", compresslevel=9) as gz:
+        pickle.dump(wrapped, gz)
+
+    assert set(FileRepository(str(state_dir)).load_genomes()) == {"g1"}
