@@ -78,3 +78,75 @@ def test_pan_top_families_and_quiet(tmp_path):
     summary = json.loads((out / "report" / "run_summary.json").read_text(encoding="utf-8"))
     assert len(summary["top_families"]) == 1
     assert "run_summary.json:" not in result.stdout
+
+
+
+# ---- 与 run 互斥 / 未完成提交 / 不凭空建目录(2026-11-29, 第二轮审查第2条, 与用户确认) ----
+
+def test_pan_exits_when_pipeline_lock_is_held(tmp_path):
+    from linc.utils.lock import acquire_pipeline_lock
+
+    out = tmp_path / "out"
+    _save_state(out)
+
+    with acquire_pipeline_lock(str(out)):
+        result = runner.invoke(app, ["pan", "-o", str(out)])
+
+    assert result.exit_code == 1
+    assert "currently in use" in (result.stdout + result.stderr)
+    assert not (out / "report").exists()
+
+
+def test_pan_releases_lock_after_finishing(tmp_path):
+    from linc.utils.lock import acquire_pipeline_lock
+
+    out = tmp_path / "out"
+    _save_state(out)
+
+    result = runner.invoke(app, ["pan", "-o", str(out)])
+    assert result.exit_code == 0, result.stdout
+
+    # pan 结束后锁已释放, 其他进程(这里用同进程新 fd)可以重新获取。
+    with acquire_pipeline_lock(str(out)):
+        pass
+
+
+def test_pan_releases_lock_when_report_input_is_invalid(tmp_path):
+    from linc.utils.lock import acquire_pipeline_lock
+
+    out = tmp_path / "out"
+    _save_state(out)
+    (out / "linc_work" / "state" / "commit_pending.json").write_text(
+        '{"keys": ["families"]}', encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["pan", "-o", str(out)])
+    assert result.exit_code == 1
+
+    with acquire_pipeline_lock(str(out)):
+        pass
+
+
+def test_pan_rejects_unfinished_commit_without_touching_state(tmp_path):
+    out = tmp_path / "out"
+    _save_state(out)
+    state_dir = out / "linc_work" / "state"
+    (state_dir / "commit_pending.json").write_text('{"keys": ["families"]}', encoding="utf-8")
+    (state_dir / "genomes.pkl.new").write_bytes(b"partial")
+    before = sorted(p.name for p in state_dir.iterdir())
+
+    result = runner.invoke(app, ["pan", "-o", str(out)])
+
+    assert result.exit_code == 1
+    assert "--resume" in (result.stdout + result.stderr)
+    assert sorted(p.name for p in state_dir.iterdir()) == before
+    assert not (out / "report").exists()
+
+
+def test_pan_wrong_output_dir_does_not_create_linc_work(tmp_path):
+    out = tmp_path / "typo_out"
+
+    result = runner.invoke(app, ["pan", "-o", str(out)])
+
+    assert result.exit_code == 1
+    assert not (out / "linc_work").exists()

@@ -91,10 +91,17 @@ class FileRepository:
         "config": "config.pkl",
     }
 
-    def __init__(self, work_dir: str) -> None:
-        """`work_dir` 通常为 `<output_dir>/linc_work/state`。"""
+    def __init__(self, work_dir: str, read_only: bool = False) -> None:
+        """`work_dir` 通常为 `<output_dir>/linc_work/state`。
+
+        `read_only=True`(供 `linc pan` 等只读场景): 不创建 state 目录, 读取时
+        也不会生成 `run_id.pkl`(文件缺失则跳过 run_id 一致性校验)。写入类方法
+        不应在该模式下调用。
+        """
         self._state_dir = work_dir
-        os.makedirs(self._state_dir, exist_ok=True)
+        self._read_only = read_only
+        if not read_only:
+            os.makedirs(self._state_dir, exist_ok=True)
         self._append_history_path = os.path.join(self._state_dir, "append_history.jsonl")
         self._run_id_path = os.path.join(self._state_dir, "run_id.pkl")
         self._run_id: Optional[str] = None
@@ -120,6 +127,15 @@ class FileRepository:
             self._run_id = str(uuid.uuid4())
             with open(self._run_id_path, "wb") as fh:
                 pickle.dump(self._run_id, fh)
+        return self._run_id
+
+    def _peek_run_id(self) -> Optional[str]:
+        """只读获取 run_id: 文件不存在返回 None, 不创建任何文件。"""
+        if self._run_id is not None:
+            return self._run_id
+        if os.path.exists(self._run_id_path):
+            with open(self._run_id_path, "rb") as fh:
+                self._run_id = pickle.load(fh)
         return self._run_id
 
     def _save(self, key: str, obj) -> None:
@@ -178,6 +194,19 @@ class FileRepository:
             new_path = self._path(key) + self._NEW_SUFFIX
             if os.path.exists(new_path):
                 os.replace(new_path, self._path(key))
+
+    def has_pending_commit(self) -> bool:
+        """只读检查是否存在未完成批量提交的残留(标记、标记临时文件或零散 .new)。
+
+        与 `recover_pending_commit` 的区别: 本方法绝不修改磁盘, 供 `linc pan`
+        这类只读调用方判断 state 是否处于新旧混杂的中间状态。
+        """
+        marker_path = os.path.join(self._state_dir, self._COMMIT_MARKER)
+        if os.path.exists(marker_path) or os.path.exists(marker_path + ".tmp"):
+            return True
+        return any(
+            os.path.exists(self._path(key) + self._NEW_SUFFIX) for key in self._FILES
+        )
 
     def recover_pending_commit(self) -> bool:
         """检查并处理上一次崩溃遗留的批量提交; 可重复调用(幂等)。
@@ -266,10 +295,17 @@ class FileRepository:
                     f"progress will be lost)."
                 )
             file_run_id = raw.get("__run_id__")
-            if file_run_id is not None and file_run_id != self._get_or_create_run_id():
+            expected_run_id = (
+                self._peek_run_id() if self._read_only else self._get_or_create_run_id()
+            )
+            if (
+                file_run_id is not None
+                and expected_run_id is not None
+                and file_run_id != expected_run_id
+            ):
                 raise StateCorruptedError(
                     f"State file comes from a different run: {path} has run_id={file_run_id}, "
-                    f"which does not match run_id={self._run_id} of the current linc_work/state/; "
+                    f"which does not match run_id={expected_run_id} of the current linc_work/state/; "
                     f"this usually means files in the state directory were replaced or copied in "
                     f"from elsewhere. Delete linc_work and run again from scratch; do not mix "
                     f"state files from different runs."

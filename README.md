@@ -150,6 +150,8 @@ Generate presence/absence matrix and core/accessory genome partition summary:
 linc pan -g output/Orthogroups.txt -m output/gene_genome.tsv -o output/pan_genome/
 ```
 
+> **Concurrency and safety:** `linc pan` is read-only with respect to `linc_work/state`, and it takes the same exclusive directory lock as `linc run`: it cannot run at the same time as `linc run` (or another `linc pan`) on the same `-o`; the later process is refused with an error. If a previous `linc run` was interrupted while committing state (e.g. during `--append`), `linc pan` refuses to read the possibly mixed old/new state and asks you to recover it first by rerunning the original command with `--resume` (or repeating the original `-a` command).
+
 ---
 
 ## ⚙️ CLI Reference

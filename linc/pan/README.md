@@ -11,6 +11,12 @@ linc pan -o <output_dir>
 
 `<output_dir>` 是 `linc run -o` 的输出目录(其中含 `linc_work/state/`)。
 
+`pan` 与 `linc run` 共用 `linc_work/pipeline.lock` 这把独占锁:同一个 `-o` 下不能与
+`linc run`(或另一个 `linc pan`)同时运行,后启动者会报错退出。若上一次 `linc run`
+在写入 state 时被中断(例如 `--append` 提交中途崩溃),`pan` 会拒绝读取这份可能
+新旧混杂的 state,并提示先用 `--resume`(或重复原来的 `-a` 命令)恢复;`pan` 自己
+不会自动恢复,也不会写 state。
+
 可选参数:
 
 ```text

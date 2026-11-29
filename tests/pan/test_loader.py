@@ -111,3 +111,56 @@ def test_schema_version_mismatch_raises(tmp_path):
 
     with pytest.raises(ReportInputError, match="Incompatible state schema version"):
         load_state(str(out))
+
+
+
+# ---- 未完成批量提交 / 只读保证(2026-11-29, 第二轮审查第2条, 与用户确认) ----
+
+def _snapshot(directory):
+    return sorted(p.name for p in directory.iterdir())
+
+
+def test_pending_commit_marker_raises_and_leaves_state_untouched(tmp_path):
+    out = tmp_path / "out"
+    _save_minimal_state(out, genomes={"G00001": _make_genome("G00001", "GCA_0001")})
+    state_dir = out / "linc_work" / "state"
+    (state_dir / "commit_pending.json").write_text('{"keys": ["families"]}', encoding="utf-8")
+    before = _snapshot(state_dir)
+
+    with pytest.raises(ReportInputError, match="unfinished batch commit"):
+        load_state(str(out))
+
+    assert _snapshot(state_dir) == before
+
+
+def test_stray_new_file_raises_and_leaves_state_untouched(tmp_path):
+    out = tmp_path / "out"
+    _save_minimal_state(out, genomes={"G00001": _make_genome("G00001", "GCA_0001")})
+    state_dir = out / "linc_work" / "state"
+    (state_dir / "families.pkl.new").write_bytes(b"partial")
+    before = _snapshot(state_dir)
+
+    with pytest.raises(ReportInputError, match="--resume"):
+        load_state(str(out))
+
+    assert _snapshot(state_dir) == before
+
+
+def test_clean_state_still_loads_after_pending_commit_check(tmp_path):
+    out = tmp_path / "out"
+    _save_minimal_state(out, genomes={"G00001": _make_genome("G00001", "GCA_0001")})
+
+    state = load_state(str(out))
+
+    assert set(state.genome_id_to_name) == {"G00001"}
+
+
+def test_load_state_does_not_create_run_id_file(tmp_path):
+    out = tmp_path / "out"
+    _save_minimal_state(out, genomes={"G00001": _make_genome("G00001", "GCA_0001")})
+    run_id_file = out / "linc_work" / "state" / "run_id.pkl"
+    run_id_file.unlink()
+
+    load_state(str(out))
+
+    assert not run_id_file.exists()

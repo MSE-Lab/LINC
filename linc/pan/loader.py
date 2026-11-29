@@ -79,7 +79,18 @@ def load_state(output_dir: str) -> LoadedState:
             f"complete run has finished."
         )
 
-    repo = FileRepository(state_dir)
+    # 只读模式: 不创建目录、不生成 run_id.pkl, 保证 pan 不改动 state。
+    repo = FileRepository(state_dir, read_only=True)
+
+    # 上一次写 state 被中断时(--append 两阶段提交中途崩溃), 磁盘可能是新旧混杂的
+    # 中间状态; pan 是只读命令, 不自动恢复, 只拒绝读取并提示用户先恢复。
+    if repo.has_pending_commit():
+        raise ReportInputError(
+            f"State directory {state_dir} contains an unfinished batch commit (a previous "
+            f"`linc run` was interrupted while writing state), so the state may be a mix of "
+            f"old and new results. Recover it first by rerunning the original command with "
+            f"`--resume` (or repeat the original `-a` command), then generate the report."
+        )
 
     # 必需文件检查(先于加载, 避免在缺文件时触发无意义的 schema/损坏报错)。
     missing = []

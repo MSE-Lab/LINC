@@ -416,3 +416,94 @@ def test_corrupted_commit_marker_raises_state_corrupted_error(tmp_path):
 
     with pytest.raises(StateCorruptedError):
         repo.recover_pending_commit()
+
+
+# ---- 只读检测未完成提交 / 只读模式(2026-11-29, 第二轮审查第2条, 与用户确认) ----
+
+def test_has_pending_commit_false_on_clean_state(tmp_path):
+    repo = FileRepository(str(tmp_path / "state"))
+    assert repo.has_pending_commit() is False
+    _seed_old_state(repo)
+    assert repo.has_pending_commit() is False
+
+
+def test_has_pending_commit_true_when_marker_exists(tmp_path, monkeypatch):
+    state_dir = tmp_path / "state"
+    repo = FileRepository(str(state_dir))
+    _seed_old_state(repo)
+
+    # 崩溃在阶段二: 标记与剩余 .new 都还在。
+    _fail_replace_when_dst_endswith(monkeypatch, "join_result.pkl")
+    with pytest.raises(OSError):
+        repo.commit_state_batch(_new_batch())
+    monkeypatch.undo()
+
+    assert (state_dir / "commit_pending.json").exists()
+    assert FileRepository(str(state_dir)).has_pending_commit() is True
+
+
+def test_has_pending_commit_true_for_stray_new_file(tmp_path):
+    state_dir = tmp_path / "state"
+    repo = FileRepository(str(state_dir))
+    _seed_old_state(repo)
+    (state_dir / "families.pkl.new").write_bytes(b"partial")
+
+    assert repo.has_pending_commit() is True
+
+
+def test_has_pending_commit_true_for_marker_tmp_file(tmp_path):
+    state_dir = tmp_path / "state"
+    repo = FileRepository(str(state_dir))
+    (state_dir / "commit_pending.json.tmp").write_text("{}", encoding="utf-8")
+
+    assert repo.has_pending_commit() is True
+
+
+def test_has_pending_commit_does_not_modify_disk(tmp_path):
+    state_dir = tmp_path / "state"
+    repo = FileRepository(str(state_dir))
+    _seed_old_state(repo)
+    (state_dir / "families.pkl.new").write_bytes(b"partial")
+    (state_dir / "commit_pending.json.tmp").write_text("{}", encoding="utf-8")
+    before = sorted(p.name for p in state_dir.iterdir())
+
+    assert repo.has_pending_commit() is True
+
+    assert sorted(p.name for p in state_dir.iterdir()) == before
+
+
+def test_read_only_repository_does_not_create_state_dir(tmp_path):
+    state_dir = tmp_path / "missing_state"
+
+    repo = FileRepository(str(state_dir), read_only=True)
+
+    assert not state_dir.exists()
+    assert repo.has_genomes() is False
+    assert repo.has_pending_commit() is False
+
+
+def test_read_only_load_does_not_create_run_id_file(tmp_path):
+    state_dir = tmp_path / "state"
+    writer = FileRepository(str(state_dir))
+    writer.save_genomes({"g": Genome(genome_id="g", file_path="g.faa")})
+    run_id_file = state_dir / "run_id.pkl"
+    assert run_id_file.exists()
+    run_id_file.unlink()
+
+    reader = FileRepository(str(state_dir), read_only=True)
+    genomes = reader.load_genomes()
+
+    assert set(genomes) == {"g"}
+    assert not run_id_file.exists()
+
+
+def test_read_only_load_still_detects_run_id_mismatch(tmp_path):
+    state_dir = tmp_path / "state"
+    writer = FileRepository(str(state_dir))
+    writer.save_genomes({"g": Genome(genome_id="g", file_path="g.faa")})
+    with open(state_dir / "run_id.pkl", "wb") as fh:
+        pickle.dump("another-run-id", fh)
+
+    reader = FileRepository(str(state_dir), read_only=True)
+    with pytest.raises(StateCorruptedError):
+        reader.load_genomes()

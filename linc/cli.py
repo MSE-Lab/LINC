@@ -833,6 +833,17 @@ def pan(
     from .pan.loader import ReportInputError
     from .pan.report import generate_report
 
+    # 与 `linc run` 互斥: 仅当 linc_work 已存在时才加锁(acquire_pipeline_lock 会创建
+    # 该目录, -o 写错时不应凭空产生空目录; 不存在则交给 loader 报 State directory not found)。
+    pan_lock_cm = None
+    if os.path.isdir(os.path.join(output_dir, "linc_work")):
+        try:
+            pan_lock_cm = acquire_pipeline_lock(output_dir)
+            pan_lock_cm.__enter__()
+        except PipelineLockedError as exc:
+            typer.secho(str(exc), fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1)
+
     try:
         target = generate_report(
             output_dir,
@@ -844,6 +855,9 @@ def pan(
     except ReportInputError as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
+    finally:
+        if pan_lock_cm is not None:
+            pan_lock_cm.__exit__(None, None, None)
 
     typer.echo(f"Report generated: {target}")
     if not quiet:
