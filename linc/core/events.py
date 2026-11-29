@@ -51,8 +51,10 @@ class EventBus:
         self._subscribers: List[EventHandler] = []
 
     def subscribe(self, handler: EventHandler) -> None:
+        """注册一个事件处理函数; 之后发布的每个事件都会按注册顺序依次传给它。"""
         self._subscribers.append(handler)
 
     def publish(self, event: DomainEvent) -> None:
+        """把事件同步分发给全部订阅者(没有订阅者时什么也不做)。"""
         for handler in self._subscribers:
             handler(event)

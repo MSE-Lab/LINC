@@ -1,12 +1,9 @@
 """LINC 命令行入口。
 
-第5步(2026-10-02, 与用户确认): CLI 不再手工串联 5 个 Stage, 而是构造
-`pipeline.Pipeline` 并调用其 `run()` 一次性完成全部编排(GenomeLoadStage ->
-IntraGenomeStage -> GlobalJoinStage -> SSNBuilderStage -> FamilyRefineStage);
-`cli.py` 只负责参数解析/校验, 以及把 `Pipeline.run()` 返回的 `PipelineResult`
-转换为各阶段的摘要 json/Orthogroups.txt 并打印, 不再包含任何 Stage 编排逻辑
-本身(便于未来非 CLI 调用方式直接复用 `Pipeline`)。CLI 接口形态本身
-(`linc run -i <目录> -o <输出目录>`)不受影响。
+CLI 不再手工串联 5 个 Stage, 而是构造 `pipeline.Pipeline` 并调用其 `run()` 一次性完成全部编排(GenomeLoadStage ->
+IntraGenomeStage -> GlobalJoinStage -> SSNBuilderStage -> FamilyRefineStage); `cli.py` 只负责参数解析/校验,
+以及把 `Pipeline.run()` 返回的 `PipelineResult`转换为各阶段的摘要 json/Orthogroups.txt 并打印, 不再包含任何 Stage
+编排逻辑本身(便于未来非 CLI 调用方式直接复用 `Pipeline`)。CLI 接口形态本身(`linc run -i <目录> -o <输出目录>`)不受影响。
 
 IntraGenomeStage/GlobalJoinStage 的比对后端可通过 `--aligner` 选择(二者共用
 同一个 aligner 实例, 以便 GlobalJoinStage 复用 IntraGenomeStage 阶段已建好的
@@ -16,9 +13,7 @@ IntraGenomeStage/GlobalJoinStage 的比对后端可通过 `--aligner` 选择(二
 - "diamond": 调用系统级 diamond(需要已安装并在 PATH 中, 推荐通过 conda `linc`
   环境提供), 使用真实序列比对结果。
 
-MockAligner(假比对实现, 不依赖外部二进制程序)仅用于单元测试内部构造
-夹具, 不作为 CLI 可选项暴露(与用户确认, 2026-10-02: 避免用户误以为
-默认在用真实比对, 生产环境运行必须显式使用真实比对后端)。
+MockAligner(假比对实现, 不依赖外部二进制程序)仅用于单元测试内部构造夹具, 不作为 CLI 可选项暴露(避免用户误以为默认在用真实比对, 生产环境运行必须显式使用真实比对后端)。
 """
 import json
 import logging
@@ -46,10 +41,17 @@ from .engine.genome_load_stage import (
     discover_fasta_files,
 )
 from .adapters.storage.file_repo import FileRepository, StateCorruptedError
+from .ports.aligner_port import AlignerPort
+from .ports.clustering_port import ClusteringPort
 from .pipeline import ConfigMismatchError, IndexMissingError, Pipeline, PipelineConfig
 from .utils.lock import PipelineLockedError, acquire_pipeline_lock
 
-app = typer.Typer(help="LINC: Linear incremental genome comparison that builds a sequence similarity network (SSN) and refines protein families via MCL.")
+app = typer.Typer(
+    help=(
+        "LINC: Linear incremental genome comparison that builds a sequence similarity "
+        "network (SSN) and refines protein families via MCL."
+    )
+)
 
 
 @app.callback()
@@ -76,11 +78,9 @@ def _timeout_seconds_from_option(tool_timeout: int) -> Optional[int]:
     return None if tool_timeout == 0 else tool_timeout
 
 
-def _build_clustering(output_dir: str, tool_timeout: int = 3600):
-    """构造 MCLClustering 实例, 独立成函数以便测试通过 monkeypatch 注入假的
-    聚类实现(与 `_build_aligner` 同样的理由: MCLClustering 要求本机已安装
-    系统级 `mcl`, 单测环境不应该强依赖该外部二进制, 2026-10-02)。
-    `tool_timeout` 为单次外部调用的超时秒数, 0 表示不限时。
+def _build_clustering(output_dir: str, tool_timeout: int = 3600) -> ClusteringPort:
+    """构造 MCLClustering 实例, 独立成函数以便测试通过 monkeypatch 注入假的聚类实现(与 `_build_aligner` 同样的理由: MCLClustering
+    要求本机已安装系统级 `mcl`, 单测环境不应该强依赖该外部二进制)。 `tool_timeout` 为单次外部调用的超时秒数, 0 表示不限时。
     """
     mcl_work_dir = os.path.join(output_dir, "linc_work", "mcl")
     return MCLClustering(
@@ -97,13 +97,11 @@ def _build_aligner(
     output_dir: str,
     evalue: float,
     tool_timeout: int = 3600,
-):
+) -> Optional[AlignerPort]:
     """根据 --aligner 取值构造真实比对后端实例。
 
-    独立成函数以便测试通过 monkeypatch 注入 MockAligner(2026-10-02 与用户
-    确认: MockAligner 仅供单测内部构造夹具使用, 不作为 CLI 可选项暴露;
-    test_cli.py 对这类集成测试改为 monkeypatch 本函数, 而不是新增隐藏的
-    CLI 后门参数)。取值非法时返回 None, 由调用方负责报错退出。
+    独立成函数以便测试通过 monkeypatch 注入 MockAligner(MockAligner 仅供单测内部构造夹具使用, 不作为 CLI 可选项暴露, test_cli.py
+    对这类集成测试改为 monkeypatch 本函数, 而不是新增隐藏的 CLI 后门参数)。取值非法时返回 None, 由调用方负责报错退出。
     """
     timeout_seconds = _timeout_seconds_from_option(tool_timeout)
     if aligner_backend == "mmseqs":
@@ -144,8 +142,7 @@ def _build_load_summary(genomes: dict) -> dict:
                 "status": genome.status.value if genome.status else None,
                 "gene_count": len(genome.genes),
                 "file_path": genome.file_path,
-                # genome_id 为内部短编号(方案B, 2026-10-03 与用户确认), 此处
-                # 附带原始文件名, 便于用户把 genome_id 对照回原始输入。
+                # genome_id 为内部短编号, 此处附带原始文件名, 便于用户把 genome_id 对照回原始输入。
                 "source_file_name": genome.source_file_name,
             }
             for genome_id, genome in genomes.items()
@@ -202,15 +199,12 @@ def _build_family_summary(
 
 
 def _build_gene_id_to_original(genomes: dict) -> dict:
-    """构建 gene_id -> 原始序列 ID 的映射, 用于将 Orthogroups.txt 中的
-    内部 gene_id("{genome_id}|{local_id}")回填为用户可识别的原始 ID
-    (2026-10-03 与用户确认"方案B": 原始 ID 不再因内部重编码而丢失)。
+    """构建 gene_id -> 原始序列 ID 的映射, 用于将 Orthogroups.txt 中的内部
+    gene_id("{genome_id}|{local_id}")回填为用户可识别的原始 ID (原始 ID 不再因内部重编码而丢失)。
 
-    original_header 的全局唯一性(基因组内与跨基因组)已由 GenomeLoadStage 在
-    加载阶段强制校验(重复即中断, 2026-11-26 与用户确认, 取代此前的 "#N"
-    消歧), 因此这里直接取 original_header, 与 gene_genome.tsv、linc pan
-    的口径天然一致。若 original_header 缺失(旧版 state 或解析异常), 回退使用
-    内部 gene_id 本身, 避免丢失成员。
+    original_header 的全局唯一性(基因组内与跨基因组)已由 GenomeLoadStage 在加载阶段强制校验(重复即中断, 取代此前的 "#N"消歧), 因此这里直接取
+    original_header, 与 gene_genome.tsv、linc pan的口径天然一致。若 original_header 缺失(旧版 state 或解析异常), 回退使用内部
+    gene_id 本身, 避免丢失成员。
     """
     mapping: dict = {}
     for genome in genomes.values():
@@ -220,10 +214,8 @@ def _build_gene_id_to_original(genomes: dict) -> dict:
 
 
 def _write_orthogroups_txt(families, gene_id_to_original: dict, path: str) -> None:
-    """输出 Orthogroups.txt(一行一个 ortholog group): 第一列是 OG 编号,
-    第二列是该家族全部成员的原始序列 ID(不再是 LINC 内部重编码后的
-    gene_id, 2026-10-03 与用户确认修复), 用空格分隔(整体格式与用户
-    确认, 2026-10-02)。
+    """输出 Orthogroups.txt(一行一个 ortholog group): 第一列是 OG 编号, 第二列是该家族全部成员的原始序列 ID(不再是 LINC 内部重编码后的
+    gene_id), 用空格分隔(整体格式)。
     """
     with open(path, "w", encoding="utf-8") as fh:
         for family in families:
@@ -274,9 +266,8 @@ def _build_intra_summary(intra_results: dict) -> dict:
 def _detect_existing_state(repository: FileRepository) -> List[str]:
     """返回 `-o` 下已存在的历史状态项名称(空列表表示全新目录)。
 
-    判定标准(代码深度检查问题1, 2026-11-26 与用户确认): 有 `input_signature`,
-    或任一 Stage 产出(genomes/intra_results/join_result/complete_ssn/families)。
-    input_signature 文件损坏时同样视为"已有历史状态"(损坏文件本身就是历史遗留)。
+    判定标准: 有 `input_signature`, 或任一 Stage 产出(genomes/intra_results/join_result/complete_ssn/families)
+    。 input_signature 文件损坏时同样视为"已有历史状态"(损坏文件本身就是历史遗留)。
     """
     found: List[str] = []
     try:
@@ -440,7 +431,11 @@ def run(
     ),
     verbose: bool = typer.Option(False, "--verbose", help="Enable DEBUG-level logging."),
 ) -> None:
-    """Run the LINC pipeline (GenomeLoadStage -> IntraGenomeStage -> GlobalJoinStage -> SSNBuilderStage -> FamilyRefineStage)."""
+    """Run the LINC pipeline.
+
+    Stages: GenomeLoadStage -> IntraGenomeStage -> GlobalJoinStage -> SSNBuilderStage
+    -> FamilyRefineStage.
+    """
     _setup_logging(verbose)
 
     if not os.path.isdir(input_dir):
@@ -563,9 +558,7 @@ def run(
 
     genome_files = discover_fasta_files(input_dir)
     if not genome_files:
-        # 工程审查问题6(2026-10-03 与用户确认): 空输入目录此前只打 warning
-        # 后继续执行整个 pipeline, 最终产出空的 Orthogroups.txt, 容易让
-        # 用户误以为流程正常完成; 改为直接报错退出。
+        # 空输入目录此前只打 warning后继续执行整个 pipeline, 最终产出空的 Orthogroups.txt, 容易让用户误以为流程正常完成; 改为直接报错退出。
         typer.secho(
             f"No FASTA files (*.fasta/*.fa/*.faa) found in the input directory: {input_dir}",
             fg=typer.colors.RED,
@@ -573,13 +566,9 @@ def run(
         )
         raise typer.Exit(code=1)
 
-    # 工程审查问题7(2026-10-03 与用户确认): 并发跑同一 -o 目录会互相破坏
-    # 中间文件/state(search()里的rmtree+重建、FileRepository._save()的
-    # .tmp+os.replace均无并发保护)。在触及 output_dir 下任何文件(包括
-    # _build_aligner/_build_clustering 创建的索引工作目录)之前, 先以
-    # 非阻塞方式获取该目录的独占锁; 若已被另一进程占用, 立即报错退出,
-    # 不排队等待(互斥场景而非排队场景)。整个 pipeline 执行过程持有该锁
-    # 直到命令结束(正常/异常退出都在 finally 里释放)。
+    # 并发跑同一 -o 目录会互相破坏中间文件/state(search()里的rmtree+重建、FileRepository._save()的.tmp+os.replace均无并发保护)。
+    # 在触及 output_dir 下任何文件(包括_build_aligner/_build_clustering 创建的索引工作目录)之前, 先以非阻塞方式获取该目录的独占锁;
+    # 若已被另一进程占用, 立即报错退出, 不排队等待(互斥场景而非排队场景)。整个 pipeline 执行过程持有该锁直到命令结束(正常/异常退出都在 finally 里释放)。
     try:
         lock_cm = acquire_pipeline_lock(output_dir)
         lock_cm.__enter__()
@@ -593,9 +582,8 @@ def run(
                 aligner_backend, threads, output_dir, evalue, tool_timeout=tool_timeout
             )
         except RuntimeError as exc:
-            # 工程审查问题4(2026-10-03 与用户确认): 缺失外部二进制(如 mmseqs/
-            # diamond 未安装)时, 构造函数会抛出 RuntimeError, 这里统一兜底为
-            # 干净的报错退出, 而不是让用户看到未捕获的 Python traceback。
+            # 缺失外部二进制(如 mmseqs/ diamond 未安装)时, 构造函数会抛出 RuntimeError, 这里统一兜底为干净的报错退出, 而不是让用户看到未捕获的
+            # Python traceback。
             typer.secho(str(exc), fg=typer.colors.RED, err=True)
             raise typer.Exit(code=1)
         if aligner is None:
@@ -610,8 +598,7 @@ def run(
         state_dir = os.path.join(output_dir, "linc_work", "state")
         repository = FileRepository(state_dir)
 
-        # 代码深度检查问题3(2026-11-26 与用户确认): 先处理上次 --append 崩溃遗留的
-        # 未完成批量提交(前滚或清理), 否则下面的 has_*()/签名检查会看到半成品状态。
+        # 先处理上次 --append 崩溃遗留的未完成批量提交(前滚或清理), 否则下面的 has_*()/签名检查会看到半成品状态。
         try:
             if repository.recover_pending_commit():
                 logger.warning("Recovered an unfinished state commit from a previous run; state is consistent again")
@@ -619,10 +606,8 @@ def run(
             typer.secho(str(exc), fg=typer.colors.RED, err=True)
             raise typer.Exit(code=1)
 
-        # 代码深度检查问题1(2026-11-26 与用户确认): -o 下已有历史状态、又不带
-        # --resume/-a 时拒绝运行。否则会逐 Stage 覆盖旧产出, 并复用 linc_work 下
-        # 旧批次的比对索引; 中途崩溃还会留下新旧混杂的状态。--force 语义不变
-        # (仅在 --resume/-a 时生效), 想从头重跑请清理 -o 或换新目录。
+        # -o 下已有历史状态、又不带--resume/-a 时拒绝运行。否则会逐 Stage 覆盖旧产出, 并复用 linc_work 下旧批次的比对索引;
+        # 中途崩溃还会留下新旧混杂的状态。--force 语义不变(仅在 --resume/-a 时生效), 想从头重跑请清理 -o 或换新目录。
         if not resume and append_dir is None:
             existing_state = _detect_existing_state(repository)
             if existing_state:
@@ -650,11 +635,9 @@ def run(
                     fg=typer.colors.RED, err=True,
                 )
                 raise typer.Exit(code=1)
-            # 兼容旧版签名格式(纯 basename 字符串列表): 旧格式只能做 basename
-            # 级别比对(无法感知内容是否被替换), 新格式为 (basename, size, mtime)
-            # 三元组列表, 能进一步拦住"同名但内容已变"的误用场景(2026-10-03,
-            # 第二轮漏洞"签名只比 basename"修复, 与用户权衡性能后采用 大小+mtime
-            # 而非完整内容 MD5 的折中方案)。
+            # 兼容旧版签名格式(纯 basename 字符串列表): 旧格式只能做 basename级别比对(无法感知内容是否被替换), 新格式为 (basename, size,
+            # mtime)三元组列表, 能进一步拦住"同名但内容已变"的误用场景(采用 大小+mtime 而非完整内容
+            # MD5 的折中方案)。
             is_legacy_format = bool(historical_signature) and isinstance(historical_signature[0], str)
             if is_legacy_format:
                 current_signature = sorted(os.path.basename(f) for f in genome_files)
@@ -696,9 +679,8 @@ def run(
         try:
             clustering_for_mcl = _build_clustering(output_dir, tool_timeout=tool_timeout)
         except RuntimeError as exc:
-            # 工程审查问题4(2026-10-03 与用户确认): 缺失外部二进制(如 mcl 未
-            # 安装)时, 构造函数会抛出 RuntimeError, 这里统一兜底为干净的报错
-            # 退出, 而不是让用户看到未捕获的 Python traceback。
+            # 缺失外部二进制(如 mcl 未安装)时, 构造函数会抛出 RuntimeError, 这里统一兜底为干净的报错退出, 而不是让用户看到未捕获的 Python
+            # traceback。
             typer.secho(str(exc), fg=typer.colors.RED, err=True)
             raise typer.Exit(code=1)
 
@@ -732,9 +714,7 @@ def run(
             if append_dir is not None:
                 new_genome_files = discover_fasta_files(append_dir)
                 if not new_genome_files:
-                    # 工程审查问题6(2026-10-03 与用户确认): -a/--append 指向
-                    # 空目录(或目录内无受支持的FASTA文件)时, 此前会"成功"退出
-                    # 但实际未追加任何内容, 容易让用户误以为追加生效; 改为报错。
+                    # -a/--append 指向空目录(或目录内无受支持的FASTA文件)时, 此前会"成功"退出但实际未追加任何内容, 容易让用户误以为追加生效; 改为报错。
                     typer.secho(
                         f"No FASTA files (*.fasta/*.fa/*.faa) found in the -a/--append "
                         f"directory: {append_dir}",
@@ -867,9 +847,9 @@ def pan(
     subgraph (ssn.html), run_summary.json and report.html."""
     _setup_logging(False)
 
-    # 惰性导入: 报告模块依赖 networkx, 避免 `linc run` 启动时加载无关依赖。
     if quiet:
         logging.getLogger().setLevel(logging.WARNING)
+    # 惰性导入: 报告模块依赖 networkx, 避免 `linc run` 启动时加载无关依赖。
     from .pan.loader import ReportInputError
     from .pan.report import generate_report
 

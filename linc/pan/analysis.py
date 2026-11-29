@@ -6,7 +6,7 @@
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 import networkx as nx
 
@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# 泛基因组分类(迁移自 linc/cli.py, 与用户确认的 5 类互斥约定)
+# 泛基因组分类(迁移自 linc/cli.py, 5 类互斥约定)
 # ---------------------------------------------------------------------------
 PAN_CATEGORIES = ["core", "soft-core", "shell", "cloud", "singleton"]
 
@@ -38,7 +38,7 @@ def bin_sizes(sizes: List[int]) -> List[Tuple[str, int]]:
 
 
 def classify_family(n_genomes_present: int, n_total_genomes: int, n_members: int) -> str:
-    """按用户确认的规则对一个直系同源家族(OG)分类:
+    """按以下规则对一个直系同源家族(OG)分类:
     - 家族总成员数为 1(即只出现在 1 个基因组且该基因组内只有 1 条基因,
       无任何同源序列) -> singleton, 优先于下面的比例判断。
     - 否则按"覆盖的基因组数 / 总基因组数"的比例:

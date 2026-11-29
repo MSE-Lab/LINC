@@ -3,7 +3,7 @@
 设计依据: docs/LINC_技术框架设计_v2.md 第 2.3 节(adapters 一览表) +
 docs/归档/MMseqs2_Aligner.md(参数/输出字段映射)。
 
-实现方式说明(已与用户确认):
+实现方式说明:
 - 统一使用 `mmseqs easy-search`(内部已封装 createdb/prefilter/align/convertalis
   四步调用,单次调用成本与手动三步调用完全一致,只是少写代码)。
 - `align_all_vs_all` / `align_query_vs_subject` 均委托给私有方法
@@ -31,8 +31,7 @@ logger = logging.getLogger(__name__)
 def _iter_fasta_records(genes: Sequence[Gene]) -> Iterator[str]:
     """按 `_write_fasta` 的落盘格式逐条产出 FASTA 记录文本。
 
-    写盘与指纹计算共用本函数, 保证"比对的内容"与"实际写入的内容"逐字节一致
-    (索引复用前的 sha256 指纹比对, 2026-11-26 与用户确认)。
+    写盘与指纹计算共用本函数, 保证"比对的内容"与"实际写入的内容"逐字节一致(索引复用前的 sha256 指纹比对)。
     """
     for gene in genes:
         sequence = gene.sequence or ""
@@ -56,9 +55,8 @@ def _file_sha256(path: str) -> str:
     return digest.hexdigest()
 
 
-# easy-search 输出列的顺序, 与 AlignmentResult 字段逐一对应(pident 为百分数, 需转为 0-1)。
-# qlen/tlen(query/target 全长)取自 mmseqs 自身输出, 为未来 MCL 权重归一化
-# (如 OrthoFinder 式长度校正)预留, 而非回查 Gene.length(2026-10-02 与用户确认)。
+# easy-search 输出列的顺序, 与 AlignmentResult 字段逐一对应(pident 为百分数, 需转为 0-1)。 qlen/tlen(query/target 全长)取自
+# mmseqs 自身输出, 为未来 MCL 权重归一化(如 OrthoFinder 式长度校正)预留, 而非回查 Gene.length。
 _FORMAT_OUTPUT = "query,target,pident,qcov,tcov,evalue,bits,alnlen,qlen,tlen"
 
 
@@ -69,21 +67,15 @@ class MMseqsConfig:
     sensitivity: float = 4.5
     evalue: float = 1e-5
     threads: int = 0  # 0 = mmseqs 自动检测
-    # build_index 持久化索引的存放目录, 运行期间不自动清理, 贴合 LINC 断点续跑/增量添加
-    # 数据的定位。无默认值(代码深度检查问题13, 2026-11-29 与用户确认): 之前的相对路径
-    # 默认值会让直接使用 Python API 的调用在 cwd 下悄悄生成 `output/linc_work/`、
-    # 与 `-o` 脱钩, 因此改为必须显式指定; 为 None 时调用 build_index 会抛 ValueError。
-    # 一次性比对(align_all_vs_all/align_query_vs_subject)走临时目录, 不受影响。
+    # build_index 持久化索引的存放目录, 运行期间不自动清理, 贴合 LINC 断点续跑/增量添加数据的定位。无默认值: 之前的相对路径默认值会让直接使用 Python API
+    # 的调用在 cwd 下悄悄生成 `output/linc_work/`、与 `-o` 脱钩, 因此改为必须显式指定; 为 None 时调用 build_index 会抛
+    # ValueError。一次性比对(align_all_vs_all/align_query_vs_subject)走临时目录, 不受影响。
     work_dir: Optional[str] = None
-    # mmseqs search/easy-search 的 --max-seqs 默认值均为 300, 会静默截断
-    # 单个 query 的命中数, 违背 STEP2/STEP5 文档"必须全量比对"的要求
-    # (第二轮漏洞4, 2026-10-03 与用户确认)。这里设为一个足够大的值作为
-    # "近似全量"(而非 0, mmseqs 不接受 0 表示不限), 兼顾大旁系家族场景与
-    # 内存开销; 如遇极端规模数据集仍需用户按需调大。
+    # mmseqs search/easy-search 的 --max-seqs 默认值均为 300, 会静默截断单个 query 的命中数, 违背 STEP2/STEP5
+    # 文档"必须全量比对"的要求。这里设为一个足够大的值作为"近似全量"(而非 0, mmseqs 不接受 0 表示不限), 兼顾大旁系家族场景与内存开销; 如遇极端规模数据集仍需用户按需调大。
     max_seqs: int = 100000
-    # subprocess.run 默认无 timeout, 外部工具卡死(极端输入/磁盘满等)会导致
-    # 进程永久挂起(工程审查问题8, 2026-10-03 与用户确认)。设为一个较大的
-    # 默认值(秒), None 表示不限时, 供极端大数据场景按需调大/关闭。
+    # subprocess.run 默认无 timeout, 外部工具卡死(极端输入/磁盘满等)会导致进程永久挂起。设为一个较大的默认值(秒), None 表示不限时,
+    # 供极端大数据场景按需调大/关闭。
     timeout_seconds: Optional[int] = 3600
 
 
@@ -165,13 +157,24 @@ class MMseqsAligner:
                 raise RuntimeError(
                     f"mmseqs easy-search timed out (limit {self._config.timeout_seconds} s); "
                     "the input may be too large or the tool may be stuck; raise "
-                    "--tool-timeout (CLI; 0 = no limit) or MMseqsConfig.timeout_seconds (Python API) to extend the limit."
+                    "--tool-timeout (CLI; 0 = no limit) or MMseqsConfig.timeout_seconds "
+                    "(Python API) to extend the limit."
                 ) from exc
 
             return self._parse_result_tsv(result_tsv)
 
     @staticmethod
     def _parse_result_tsv(path: str) -> List[AlignmentResult]:
+        """解析 mmseqs 的 TSV 输出为 `AlignmentResult` 列表(按 query_id, subject_id 排序)。
+
+        列顺序(与 `_FORMAT_OUTPUT` 一致, 共 10 列):
+        query, target, pident, qcov, tcov, evalue, bits, alnlen, qlen, tlen。
+        单位换算: `pident` 是百分数, 除以 100 得 0-1 的 identity; `qcov`/`tcov`
+        已是 0-1 小数, 直接作为 query_cover/subject_cover。
+        过滤与容错: 文件不存在返回空列表; 列数不是 10 的行与含非数值字段(如
+        nan/inf)的行只打 warning 并跳过; query 与 subject 相同的自身比对被丢弃。
+        排序是为了消除 mmseqs 输出行序跨运行不一致带来的非确定性。
+        """
         results: List[AlignmentResult] = []
         if not os.path.exists(path):
             return results
@@ -202,8 +205,7 @@ class MMseqsAligner:
                         subject_length=int(tlen),
                     )
                 except ValueError:
-                    # 列数正确但某个字段非数值(如 mmseqs 输出 nan/inf),
-                    # 跳过该行而不中断整条流水线(2026-10-02 健壮性修复)。
+                    # 列数正确但某个字段非数值(如 mmseqs 输出 nan/inf), 跳过该行而不中断整条流水线(健壮性)。
                     logger.warning("Ignoring mmseqs output line with non-numeric fields: %r", line)
                     continue
                 results.append(result)
@@ -233,19 +235,12 @@ class MMseqsAligner:
         本方法把 DB 建在 `MMseqsConfig.work_dir` 下、以 index_id 命名的子目录,
         调用结束后不清理, 供后续 `search` 反复复用(不重新 createdb)。
 
-        幂等性(工程审查 force 风险修复, 2026-10-03 与用户确认): 建库前先用
-        `index_exists()` 检查该 index_id 对应的索引是否已存在且有效, 若存在
-        直接复用返回现有路径, 不重新执行 createdb——避免 `--force` 全量重算
-        等场景下对序列未变、仅算法参数变化的历史基因组做冗余建库, 同时减少
-        一个本可避免的失败点(建库涉及文件写入与子进程调用)。
+        幂等性: 建库前先用 `index_exists()` 检查该 index_id 对应的索引是否已存在且有效, 若存在直接复用返回现有路径, 不重新执行 createdb——避免
+        `--force` 全量重算等场景下对序列未变、仅算法参数变化的历史基因组做冗余建库, 同时减少一个本可避免的失败点(建库涉及文件写入与子进程调用)。
 
-        内容指纹校验(代码深度检查问题1, 2026-11-26 与用户确认): 索引目录以
-        index_id(如 genome_id)命名, 不含序列内容信息; 同一 work_dir 下换一批
-        输入重跑时, 新旧批次的同名 index_id 对应的是不同序列, 若直接复用会
-        静默基于旧序列比对。因此复用前先比较"本次序列"与索引目录里已落盘的
-        `genes.fasta` 的完整 sha256: 一致才复用; 不一致(或 genes.fasta 缺失)
-        则打 warning、清空整个索引目录(旧 DB 与旧 search_* 中间结果均已作废)
-        后重新建库。首次建库路径不做任何指纹计算。
+        内容指纹校验: 索引目录以 index_id(如 genome_id)命名, 不含序列内容信息; 同一 work_dir 下换一批输入重跑时, 新旧批次的同名 index_id
+        对应的是不同序列, 若直接复用会静默基于旧序列比对。因此复用前先比较"本次序列"与索引目录里已落盘的 `genes.fasta` 的完整 sha256: 一致才复用; 不一致(或
+        genes.fasta 缺失)则打 warning、清空整个索引目录(旧 DB 与旧 search_* 中间结果均已作废)后重新建库。首次建库路径不做任何指纹计算。
         """
         if not genes:
             return None
@@ -296,10 +291,8 @@ class MMseqsAligner:
     def index_exists(self, index: Any) -> bool:
         """检查 `build_index` 返回的 DB 路径对应的 mmseqs 数据库文件是否仍存在。
 
-        mmseqs createdb 的产物以 `index` 为主文件名, 并附带 `.dbtype` 等
-        元数据文件; 这里只检查 `.dbtype`(createdb 成功的明确标志)和主文件
-        本身, 不要求完整校验所有辅助文件(第二轮漏洞5, 2026-10-03 与用户
-        确认)。
+        mmseqs createdb 的产物以 `index` 为主文件名, 并附带 `.dbtype` 等元数据文件; 这里只检查 `.dbtype`(createdb
+        成功的明确标志)和主文件本身, 不要求完整校验所有辅助文件。
         """
         if not index:
             return False
@@ -317,22 +310,15 @@ class MMseqsAligner:
         内部手动拆分 createdb(仅 query) → search → convertalis 三步,
         而非 easy-search 一把梭, 避免对已持久化的 index 重复建库。
 
-        比对的中间文件(query.fasta/result.tsv 等)持久化保存在 index 所在的
-        工作目录下(`<index_dir>/search_<tag>/`, tag 省略时回退为
-        `<index_dir>/search/`), 不自动清理, 与 build_index 的索引一并保留,
-        贴合断点续跑/增量添加数据的定位(与用户确认, 2026-10-01)。
+        比对的中间文件(query.fasta/result.tsv 等)持久化保存在 index 所在的工作目录下(`<index_dir>/search_<tag>/`, tag
+        省略时回退为 `<index_dir>/search/`), 不自动清理, 与 build_index 的索引一并保留, 贴合断点续跑/增量添加数据的定位。
 
-        tag 用于区分"同一个 index 被不同阶段/不同来源反复调用"的场景
-        (2026-10-02 与用户确认, 修复 intra自比对/global join/full模式补边
-        三类调用因共用固定的 `search/` 子目录而互相覆盖彼此中间结果的问题):
-        调用方应传入能唯一标识本次调用性质的 tag(如 "intra_self"/"join"/
-        "full_from_<genome_id>"), 同一 index_dir 下不同 tag 各自独立保存,
-        同一 tag 重跑时直接覆盖旧结果(贴合"同一标识覆盖旧结果"的既有语义)。
+        tag 用于区分"同一个 index 被不同阶段/不同来源反复调用"的场景(修复 intra自比对/global join/full模式补边三类调用因共用固定的 `search/`
+        子目录而互相覆盖彼此中间结果的问题): 调用方应传入能唯一标识本次调用性质的 tag(如 "intra_self"/"join"/ "full_from_<genome_id>"),
+        同一 index_dir 下不同 tag 各自独立保存, 同一 tag 重跑时直接覆盖旧结果(贴合"同一标识覆盖旧结果"的既有语义)。
 
-        self_search: 当 query 与 index 对应同一份序列集合时(IntraGenomeStage
-        基因组内自比对)置为 True(2026-10-02 与用户确认, 方案3): 跳过为
-        query 重新写 fasta + createdb 这两步, 直接复用 index 本身同时作为
-        query_db 和 target db, 避免 genes.fasta 与 query.fasta 内容
+        self_search: 当 query 与 index 对应同一份序列集合时(IntraGenomeStage基因组内自比对)置为 True: 跳过为 query 重新写 fasta
+        + createdb 这两步, 直接复用 index 本身同时作为 query_db 和 target db, 避免 genes.fasta 与 query.fasta 内容
         100%重复落盘, 并省去一次 createdb 子进程调用。
         """
         if not query or not index:
@@ -355,9 +341,7 @@ class MMseqsAligner:
 
         cmds: List[List[str]] = []
         if self_search:
-            # query 与 index 是同一份序列集合: 直接把 index 本身当作
-            # query_db, 不再重新写 query.fasta / createdb(2026-10-02,
-            # 方案3, 与用户确认)。
+            # query 与 index 是同一份序列集合: 直接把 index 本身当作 query_db, 不再重新写 query.fasta / createdb。
             query_db = index
         else:
             query_fasta = os.path.join(tmp_dir, "query.fasta")
@@ -398,15 +382,15 @@ class MMseqsAligner:
                 raise RuntimeError(
                     f"mmseqs command timed out (limit {self._config.timeout_seconds} s); "
                     "the input may be too large or the tool may be stuck; raise "
-                    "--tool-timeout (CLI; 0 = no limit) or MMseqsConfig.timeout_seconds (Python API) to extend the limit."
+                    "--tool-timeout (CLI; 0 = no limit) or MMseqsConfig.timeout_seconds "
+                    "(Python API) to extend the limit."
                 ) from exc
 
         return self._parse_result_tsv(result_tsv)
 
     def cleanup_search(self, index: Any, tag: Optional[str] = None) -> None:
-        """删除 `search(index, tag=...)` 落盘的 `<index_dir>/search_<tag>/`
-        中间文件子目录(数据管理优化第3项, 2026-10-03 与用户确认), 索引
-        本身(`<index_dir>/db` 等 build_index 产物)不受影响。
+        """删除 `search(index, tag=...)` 落盘的 `<index_dir>/search_<tag>/`中间文件子目录, 索引本身(`<index_dir>/db`
+        等 build_index 产物)不受影响。
         """
         if not index:
             return

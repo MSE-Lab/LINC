@@ -10,18 +10,14 @@
   (少了 query 侧建库这一步)。
 - `makedb`(建库) 只需对 target/subject 执行一次, 产出 `<name>.dmnd` 文件,
   这正是 `build_index` 要持久化复用的对象。
-- diamond 默认每条 query 只保留 25 个目标序列(`--max-target-seqs` 默认值),
-  大家族里会静默截断命中、与"必须全量比对"的设计目标冲突; 因此 `search` 命令
-  显式传入 `--max-target-seqs`, 默认 100000, 与 mmseqs 的
-  `MMseqsConfig.max_seqs` 口径对齐(2026-11-26 与用户确认, 不提供 CLI 选项)。
-- coverage 口径(代码深度检查问题11, 2026-11-29 与用户确认): 本适配器取 `qcovhsp`/`scovhsp`
-  (单个 HSP 的比对区间长度 / 序列全长, 百分数, 解析时除以 100), mmseqs 取 `qcov`/`tcov`
-  (同样是单条比对区间 / 序列全长, 小数)。diamond 2.x 默认只报告每个 target 的最佳 HSP
-  (`--max-hsps` 默认 1), 旧版(如 0.9.x)默认会为同一对序列报告多个互不包含的 HSP,
-  此时每行的 `qcovhsp` 只是该 HSP 的覆盖度, 与 mmseqs 口径不一致。因此 `search` 命令
-  显式传入 `--max-hsps 1`, 保证新旧版本 diamond 下每对序列只有一条记录, 两个后端的
-  coverage 都是"单条最佳比对的区间覆盖度"。注意: 两个工具选出的最佳局部比对区间
-  本身可能略有差异, bitscore/evalue 也不可跨工具直接比较, 故跨后端结果只能近似可比。
+- diamond 默认每条 query 只保留 25 个目标序列(`--max-target-seqs` 默认值), 大家族里会静默截断命中、与"必须全量比对"的设计目标冲突; 因此
+  `search` 命令显式传入 `--max-target-seqs`, 默认 100000, 与 mmseqs 的 `MMseqsConfig.max_seqs` 口径对齐(不提供 CLI
+  选项)。
+- coverage 口径: 本适配器取 `qcovhsp`/`scovhsp` (单个 HSP 的比对区间长度 / 序列全长, 百分数, 解析时除以 100), mmseqs 取
+  `qcov`/`tcov` (同样是单条比对区间 / 序列全长, 小数)。diamond 2.x 默认只报告每个 target 的最佳 HSP (`--max-hsps` 默认 1), 旧版(如
+  0.9.x)默认会为同一对序列报告多个互不包含的 HSP, 此时每行的 `qcovhsp` 只是该 HSP 的覆盖度, 与 mmseqs 口径不一致。因此 `search` 命令显式传入
+  `--max-hsps 1`, 保证新旧版本 diamond 下每对序列只有一条记录, 两个后端的 coverage 都是"单条最佳比对的区间覆盖度"。注意:
+  两个工具选出的最佳局部比对区间本身可能略有差异, bitscore/evalue 也不可跨工具直接比较, 故跨后端结果只能近似可比。
 """
 import hashlib
 import logging
@@ -41,8 +37,7 @@ logger = logging.getLogger(__name__)
 def _iter_fasta_records(genes: Sequence[Gene]) -> Iterator[str]:
     """按 `_write_fasta` 的落盘格式逐条产出 FASTA 记录文本。
 
-    写盘与指纹计算共用本函数, 保证"比对的内容"与"实际写入的内容"逐字节一致
-    (索引复用前的 sha256 指纹比对, 2026-11-26 与用户确认, 与 mmseqs_adapter 对称)。
+    写盘与指纹计算共用本函数, 保证"比对的内容"与"实际写入的内容"逐字节一致(索引复用前的 sha256 指纹比对, 与 mmseqs_adapter 对称)。
     """
     for gene in genes:
         sequence = gene.sequence or ""
@@ -66,10 +61,9 @@ def _file_sha256(path: str) -> str:
     return digest.hexdigest()
 
 
-# diamond --outfmt 6 自定义列顺序, 与 AlignmentResult 字段逐一对应
-# (pident 为百分数, qcovhsp/scovhsp 为百分数, 需与 mmseqs 侧保持同口径)。
-# qlen/slen(query/subject 全长)取自 diamond 自身输出, 为未来 MCL 权重归一化
-# (如 OrthoFinder 式长度校正)预留, 而非回查 Gene.length(2026-10-02 与用户确认)。
+# diamond --outfmt 6 自定义列顺序, 与 AlignmentResult 字段逐一对应(pident 为百分数, qcovhsp/scovhsp 为百分数, 需与 mmseqs
+# 侧保持同口径)。 qlen/slen(query/subject 全长)取自 diamond 自身输出, 为未来 MCL 权重归一化(如 OrthoFinder 式长度校正)预留, 而非回查
+# Gene.length。
 _OUTFMT_COLUMNS = "qseqid sseqid pident qcovhsp scovhsp evalue bitscore length qlen slen"
 
 
@@ -77,22 +71,18 @@ _OUTFMT_COLUMNS = "qseqid sseqid pident qcovhsp scovhsp evalue bitscore length q
 class DiamondConfig:
     """diamond_adapter 的可配置参数。"""
 
-    sensitivity: str = "sensitive"  # diamond 的敏感度档位: fast/sensitive/more-sensitive/very-sensitive/ultra-sensitive
+    # diamond 的敏感度档位: fast/sensitive/more-sensitive/very-sensitive/ultra-sensitive
+    sensitivity: str = "sensitive"
     evalue: float = 1e-5
     threads: int = 0  # 0 = 不显式指定 --threads, 让 diamond 使用默认值
-    # build_index 持久化索引的存放目录, 运行期间不自动清理, 贴合 LINC 断点续跑/增量添加
-    # 数据的定位。无默认值(代码深度检查问题13, 2026-11-29 与用户确认, 与 mmseqs_adapter
-    # 保持一致): 相对路径默认值会让直接使用 Python API 的调用在 cwd 下悄悄生成
-    # `output/linc_work/`、与 `-o` 脱钩, 因此必须显式指定; 为 None 时调用 build_index
-    # 会抛 ValueError。一次性比对(align_all_vs_all/align_query_vs_subject)走临时目录,
-    # 不受影响。
+    # build_index 持久化索引的存放目录, 运行期间不自动清理, 贴合 LINC 断点续跑/增量添加数据的定位。无默认值(与 mmseqs_adapter保持一致):
+    # 相对路径默认值会让直接使用 Python API 的调用在 cwd 下悄悄生成 `output/linc_work/`、与 `-o` 脱钩, 因此必须显式指定; 为 None 时调用
+    # build_index会抛 ValueError。一次性比对(align_all_vs_all/align_query_vs_subject)走临时目录, 不受影响。
     work_dir: Optional[str] = None
-    # subprocess.run 默认无 timeout, 外部工具卡死(极端输入/磁盘满等)会导致
-    # 进程永久挂起(工程审查问题8, 2026-10-03 与用户确认)。设为一个较大的
-    # 默认值(秒), None 表示不限时, 供极端大数据场景按需调大/关闭。
+    # subprocess.run 默认无 timeout, 外部工具卡死(极端输入/磁盘满等)会导致进程永久挂起。设为一个较大的默认值(秒), None 表示不限时,
+    # 供极端大数据场景按需调大/关闭。
     timeout_seconds: Optional[int] = 3600
-    # diamond 默认 --max-target-seqs=25, 会静默截断每条 query 的命中; 默认设为
-    # 100000 与 MMseqsConfig.max_seqs 对齐(2026-11-26 与用户确认)。仅通过
+    # diamond 默认 --max-target-seqs=25, 会静默截断每条 query 的命中; 默认设为 100000 与 MMseqsConfig.max_seqs 对齐。仅通过
     # Python API 调整, 不提供 CLI 选项。
     max_target_seqs: int = 100000
 
@@ -157,12 +147,14 @@ class DiamondAligner:
                     raise RuntimeError(
                         f"diamond command timed out (limit {self._config.timeout_seconds} s); "
                         "the input may be too large or the tool may be stuck; raise "
-                        "--tool-timeout (CLI; 0 = no limit) or DiamondConfig.timeout_seconds (Python API) to extend the limit."
+                        "--tool-timeout (CLI; 0 = no limit) or DiamondConfig.timeout_seconds "
+                        "(Python API) to extend the limit."
                     ) from exc
 
             return self._parse_result_tsv(result_tsv)
 
     def _build_search_cmd(self, query_fasta: str, db_path: str, result_tsv: str) -> List[str]:
+        """构造 `diamond blastp` 命令行; 一次性比对与持久化索引上的 `search` 共用。"""
         cmd = [
             "diamond", "blastp",
             "-q", query_fasta,
@@ -182,6 +174,17 @@ class DiamondAligner:
 
     @staticmethod
     def _parse_result_tsv(path: str) -> List[AlignmentResult]:
+        """解析 diamond 的 TSV 输出为 `AlignmentResult` 列表(按 query_id, subject_id 排序)。
+
+        列顺序(与 `_OUTFMT_COLUMNS` 一致, 共 10 列):
+        qseqid, sseqid, pident, qcovhsp, scovhsp, evalue, bitscore, length, qlen, slen。
+        单位换算: `pident`、`qcovhsp`、`scovhsp` 都是百分数, 各除以 100 得 0-1 小数。
+        注意 coverage 取的是单个 HSP 的覆盖度(`qcovhsp`/`scovhsp`), 搜索命令已带
+        `--max-hsps 1`, 每对序列只有一条记录, 口径与 mmseqs 的 `qcov`/`tcov` 对齐。
+        过滤与容错: 文件不存在返回空列表; 列数不是 10 的行与含非数值字段的行只打
+        warning 并跳过; query 与 subject 相同的自身比对被丢弃。
+        排序是为了消除 diamond 输出行序跨运行不一致带来的非确定性。
+        """
         results: List[AlignmentResult] = []
         if not os.path.exists(path):
             return results
@@ -212,8 +215,7 @@ class DiamondAligner:
                         subject_length=int(slen),
                     )
                 except ValueError:
-                    # 列数正确但某个字段非数值(如 diamond 输出 nan/inf),
-                    # 跳过该行而不中断整条流水线(2026-10-02 健壮性修复)。
+                    # 列数正确但某个字段非数值(如 diamond 输出 nan/inf), 跳过该行而不中断整条流水线(健壮性)。
                     logger.warning("Ignoring diamond output line with non-numeric fields: %r", line)
                     continue
                 results.append(result)
@@ -242,19 +244,12 @@ class DiamondAligner:
         `DiamondConfig.work_dir` 下、以 index_id 命名的子目录, 调用结束后不清理,
         供后续 `search` 反复复用(不重新 makedb)。
 
-        幂等性(工程审查 force 风险修复, 2026-10-03 与用户确认): 建库前先用
-        `index_exists()` 检查该 index_id 对应的索引是否已存在且有效, 若存在
-        直接复用返回现有路径, 不重新执行 makedb——避免 `--force` 全量重算
-        等场景下对序列未变、仅算法参数变化的历史基因组做冗余建库, 同时减少
-        一个本可避免的失败点(建库涉及文件写入与子进程调用)。
+        幂等性: 建库前先用 `index_exists()` 检查该 index_id 对应的索引是否已存在且有效, 若存在直接复用返回现有路径, 不重新执行 makedb——避免
+        `--force` 全量重算等场景下对序列未变、仅算法参数变化的历史基因组做冗余建库, 同时减少一个本可避免的失败点(建库涉及文件写入与子进程调用)。
 
-        内容指纹校验(代码深度检查问题1, 2026-11-26 与用户确认): 索引目录以
-        index_id(如 genome_id)命名, 不含序列内容信息; 同一 work_dir 下换一批
-        输入重跑时, 新旧批次的同名 index_id 对应的是不同序列, 若直接复用会
-        静默基于旧序列比对。因此复用前先比较"本次序列"与索引目录里已落盘的
-        `genes.fasta` 的完整 sha256: 一致才复用; 不一致(或 genes.fasta 缺失)
-        则打 warning、清空整个索引目录(旧 DB 与旧 search_* 中间结果均已作废)
-        后重新建库。首次建库路径不做任何指纹计算。
+        内容指纹校验: 索引目录以 index_id(如 genome_id)命名, 不含序列内容信息; 同一 work_dir 下换一批输入重跑时, 新旧批次的同名 index_id
+        对应的是不同序列, 若直接复用会静默基于旧序列比对。因此复用前先比较"本次序列"与索引目录里已落盘的 `genes.fasta` 的完整 sha256: 一致才复用; 不一致(或
+        genes.fasta 缺失)则打 warning、清空整个索引目录(旧 DB 与旧 search_* 中间结果均已作废)后重新建库。首次建库路径不做任何指纹计算。
         """
         if not genes:
             return None
@@ -305,9 +300,8 @@ class DiamondAligner:
     def index_exists(self, index: Any) -> bool:
         """检查 `build_index` 返回的路径对应的 diamond `.dmnd` 索引文件是否仍存在。
 
-        `makedb -d <db_path>` 会生成 `<db_path>.dmnd`, 这是建库成功的明确
-        标志(第二轮漏洞5, 2026-10-03 与用户确认, 与 mmseqs_adapter 的
-        `index_exists` 保持一致的校验思路)。
+        `makedb -d <db_path>` 会生成 `<db_path>.dmnd`, 这是建库成功的明确标志(与 mmseqs_adapter 的 `index_exists`
+        保持一致的校验思路)。
         """
         if not index:
             return False
@@ -330,18 +324,13 @@ class DiamondAligner:
         `<index_dir>/search/`), 不自动清理, 与 build_index 的索引一并保留,
         贴合断点续跑/增量添加数据的定位(与 mmseqs_adapter 保持一致)。
 
-        tag 用于区分"同一个 index 被不同阶段/不同来源反复调用"的场景
-        (2026-10-02 与用户确认, 修复 intra自比对/global join/full模式补边
-        三类调用因共用固定的 `search/` 子目录而互相覆盖彼此中间结果的问题):
-        调用方应传入能唯一标识本次调用性质的 tag(如 "intra_self"/"join"/
-        "full_from_<genome_id>"), 同一 index_dir 下不同 tag 各自独立保存,
-        同一 tag 重跑时直接覆盖旧结果(贴合"同一标识覆盖旧结果"的既有语义)。
+        tag 用于区分"同一个 index 被不同阶段/不同来源反复调用"的场景(修复 intra自比对/global join/full模式补边三类调用因共用固定的 `search/`
+        子目录而互相覆盖彼此中间结果的问题): 调用方应传入能唯一标识本次调用性质的 tag(如 "intra_self"/"join"/ "full_from_<genome_id>"),
+        同一 index_dir 下不同 tag 各自独立保存, 同一 tag 重跑时直接覆盖旧结果(贴合"同一标识覆盖旧结果"的既有语义)。
 
-        self_search: 当 query 与 index 对应同一份序列集合时(IntraGenomeStage
-        基因组内自比对)置为 True(2026-10-02 与用户确认, 方案3): 跳过重新
-        写 query.fasta, 直接复用 build_index 时已经写在 index 同目录下的
-        `genes.fasta` 作为 blastp 的查询输入, 避免与 genes.fasta 内容
-        100%重复的 query.fasta 再落盘一份。
+        self_search: 当 query 与 index 对应同一份序列集合时(IntraGenomeStage基因组内自比对)置为 True: 跳过重新写 query.fasta,
+        直接复用 build_index 时已经写在 index 同目录下的 `genes.fasta` 作为 blastp 的查询输入, 避免与 genes.fasta 内容 100%重复的
+        query.fasta 再落盘一份。
         """
         if not query or not index:
             return []
@@ -360,9 +349,8 @@ class DiamondAligner:
         os.makedirs(tmp_dir, exist_ok=True)
 
         if self_search and index_dir:
-            # query 与 index 是同一份序列集合: 直接复用 build_index 已写好的
-            # genes.fasta, 不再重新写一份内容完全相同的 query.fasta
-            # (2026-10-02, 方案3, 与用户确认)。
+            # query 与 index 是同一份序列集合: 直接复用 build_index 已写好的 genes.fasta, 不再重新写一份内容完全相同的 query.fasta
+            # 。
             query_fasta = os.path.join(index_dir, "genes.fasta")
         else:
             query_fasta = os.path.join(tmp_dir, "query.fasta")
@@ -390,9 +378,8 @@ class DiamondAligner:
         return self._parse_result_tsv(result_tsv)
 
     def cleanup_search(self, index: Any, tag: Optional[str] = None) -> None:
-        """删除 `search(index, tag=...)` 落盘的 `<index_dir>/search_<tag>/`
-        中间文件子目录(数据管理优化第3项, 2026-10-03 与用户确认), 索引
-        本身(`<index_dir>/db.dmnd` 等 build_index 产物)不受影响。
+        """删除 `search(index, tag=...)` 落盘的 `<index_dir>/search_<tag>/`中间文件子目录,
+        索引本身(`<index_dir>/db.dmnd` 等 build_index 产物)不受影响。
         """
         if not index:
             return

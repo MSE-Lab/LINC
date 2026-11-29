@@ -18,11 +18,8 @@ class ClusteringPort(Protocol):
         ...
 
     def cleanup(self, index_id: Optional[str] = None) -> None:
-        """删除 `cluster(index_id=...)` 产生的中间文件(数据管理优化第3项,
-        2026-10-03 与用户确认): 如 `MCLClustering` 落盘的 `.abc` 输入/mcl
-        原生输出, 其结果已被调用方解析并转存进 `OrthologFamily` 列表, 中间
-        文件本身不再被后续步骤读取, 调用方应在消费完 `cluster()` 的返回值
-        后立即调用本方法清理。不持久化中间文件的实现(如
-        `UnionFindClustering`)可实现为空操作。
+        """删除 `cluster(index_id=...)` 产生的中间文件: 如 `MCLClustering` 落盘的 `.abc` 输入/mcl原生输出,
+        其结果已被调用方解析并转存进 `OrthologFamily` 列表, 中间文件本身不再被后续步骤读取, 调用方应在消费完 `cluster()`
+        的返回值后立即调用本方法清理。不持久化中间文件的实现(如 `UnionFindClustering`)可实现为空操作。
         """
         ...

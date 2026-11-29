@@ -3,10 +3,9 @@
 设计依据: docs/LINC_技术框架设计_v2.md 第 2.3 节: "纯内存实现, 小规模/测试场景,
 不支持跨进程 resume"。所有状态只保存在进程内存中, 进程结束即丢失, 因此
 `load_*` 在同一进程内可用于"同次运行中途重试", 但不能用于真正的跨进程断点
-续跑/增量追加(该需求由 adapters/storage/sqlite_repo.py 负责, 见开发进度第8步)。
+续跑/增量追加(该需求由 adapters/storage/sqlite_repo.py 负责, 见开发进度)。
 
-第5步(pipeline打通)与用户确认, 接口按 engine/ 五个 Stage 的实际产出类型
-逐一对应(而非早期版本里粗粒度的 checkpoint/global_library/ssn_edges)。
+pipeline 打通后, 接口按 engine/ 五个 Stage 的实际产出类型逐一对应(而非早期版本里粗粒度的 checkpoint/global_library/ssn_edges)。
 """
 import copy
 from typing import Any, Dict, List, Optional
@@ -15,7 +14,11 @@ from ...core.entities import CompleteSSN, Genome, GenomeIntraResult, Incremental
 
 
 class MemoryRepository:
-    """RepositoryPort 的内存实现。"""
+    """RepositoryPort 的内存实现。
+
+    各方法语义见 `RepositoryPort`(ports/storage_port.py); 存取都做深拷贝, 调用方修改
+    取出的对象不会影响仓库里保存的内容。
+    """
 
     def __init__(self) -> None:
         self._genomes: Dict[str, Genome] = {}

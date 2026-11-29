@@ -21,13 +21,10 @@ class GenomeStatus(str, Enum):
 class Gene:
     """基因实体。
 
-    gene_id 格式约定为 "{genome_id}|{local_id}",genome_id/local_id 均为 LINC
-    内部生成的编号,保证跨基因组全局唯一,但不具备可读性(2026-10-03 与用户
-    确认"方案B": genome_id 不再取自文件名,而是内部短编号,因此 gene_id 全程
-    与原始数据解耦)。`original_header` 保存该基因在原始 FASTA 文件中的
-    header(取 ">" 后到第一个空白前的 token,与 OrthoFinder 习惯一致),
-    用于最终结果(如 Orthogroups.txt)回填为用户可读的原始 ID;仅在解析失败
-    等极端情况下才可能为 None。
+    gene_id 格式约定为 "{genome_id}|{local_id}",genome_id/local_id 均为
+    LINC内部生成的编号,保证跨基因组全局唯一,但不具备可读性(genome_id 不再取自文件名, 而是内部短编号, 因此 gene_id
+    全程与原始数据解耦)。`original_header` 保存该基因在原始 FASTA 文件中的 header(取 ">" 后到第一个空白前的 token,与 OrthoFinder
+    习惯一致), 用于最终结果(如 Orthogroups.txt)回填为用户可读的原始 ID;仅在解析失败等极端情况下才可能为 None。
     """
 
     gene_id: str
@@ -41,19 +38,15 @@ class Gene:
 class Genome:
     """基因组实体,持有该基因组下的全部基因列表。
 
-    genome_id 为 LINC 内部生成的短编号(如 "G00001"),与原始输入文件名
-    完全解耦(2026-10-03 与用户确认"方案B"); `source_file_name` 保存原始
-    文件名(去掉扩展名),用于展示、--resume/--append 一致性校验以及把
-    genome_id 翻译回用户可识别的基因组名称。
+    genome_id 为 LINC 内部生成的短编号(如 "G00001"),与原始输入文件名完全解耦; `source_file_name`
+    保存原始文件名(去掉扩展名),用于展示、--resume/--append 一致性校验以及把 genome_id 翻译回用户可识别的基因组名称。
     """
 
     genome_id: str
     file_path: str
     genes: List[Gene] = field(default_factory=list)
     status: Optional[GenomeStatus] = None
-    # 默认空串仅为向后兼容大量未显式传入该字段的既有测试夹具/手工构造场景;
-    # GenomeLoadStage 生产路径下必定会显式传入真实的原始文件名(2026-10-03
-    # 与用户确认"方案B")。
+    # 默认空串仅为向后兼容大量未显式传入该字段的既有测试夹具/手工构造场景; GenomeLoadStage 生产路径下必定会显式传入真实的原始文件名。
     source_file_name: str = ""
 
 
@@ -77,10 +70,8 @@ class AlignmentResult:
     evalue: float
     bitscore: float
     alignment_length: int
-    # query/subject 序列全长(氨基酸数), 直接取自比对工具输出(mmseqs qlen/tlen,
-    # diamond qlen/slen), 而非重新查 Gene.length, 保证与该次比对实际使用的
-    # 序列长度口径一致。默认 0 表示未知(如历史数据/未升级的测试构造),
-    # 为未来 MCL 权重归一化(如 OrthoFinder 式长度校正)预留(2026-10-02 与用户确认)。
+    # query/subject 序列全长(氨基酸数), 直接取自比对工具输出(mmseqs qlen/tlen, diamond qlen/slen), 而非重新查 Gene.length,
+    # 保证与该次比对实际使用的序列长度口径一致。默认 0 表示未知(如历史数据/未升级的测试构造), 为未来 MCL 权重归一化(如 OrthoFinder 式长度校正)预留。
     query_length: int = 0
     subject_length: int = 0
 
@@ -95,10 +86,8 @@ class AlignmentResult:
         return min(self.query_cover, self.subject_cover)
 
 
-# coverage 合成方式(参考 mmseqs2 的 --cov-mode 语义,与用户确认,2026-10-02):
-# 0 = 双向(取 query_cover/subject_cover 中较小者,两边都要达标才算数, 默认);
-# 1 = 仅看 subject_cover(target coverage);
-# 2 = 仅看 query_cover(query coverage)。
+# coverage 合成方式(参考 mmseqs2 的 --cov-mode 语义): 0 = 双向(取 query_cover/subject_cover 中较小者,两边都要达标才算数, 默认);
+# 1 = 仅看 subject_cover(target coverage); 2 = 仅看 query_cover(query coverage)。
 COV_MODE_BIDIRECTIONAL = 0
 COV_MODE_SUBJECT = 1
 COV_MODE_QUERY = 2
@@ -122,8 +111,7 @@ def passes_inclusion_cutoff(
 ) -> bool:
     """统一的"纳入判据": identity >= cutoff_i 且 coverage(按cov_mode) >= cutoff_c。
 
-    IntraGenomeStage/GlobalJoinStage 均应调用本函数判定一次比对是否成簇,
-    避免两阶段各自实现而出现判据不一致(2026-10-02 与用户确认修复高危2)。
+    IntraGenomeStage/GlobalJoinStage 均应调用本函数判定一次比对是否成簇, 避免两阶段各自实现而出现判据不一致。
     """
     return hit.identity >= cutoff_i and coverage_for_mode(hit, cov_mode) >= cutoff_c
 
@@ -151,16 +139,13 @@ class SSNEdge:
     RepositoryPort.save_ssn_edges(edges: set) 的使用场景),又保留了
     identity/coverage/bitscore 可变、可原地更新的能力(未设为 frozen)。
 
-    权重采用"存储原始度量值 + 按需惰性计算"的设计(2026-10-02 与用户确认):
-    identity/coverage/bitscore 三个原始值随边一起存储,不固化成单一权重数字,
-    便于后续(如 MCL 细分阶段)按需切换权重公式而无需重新构建 SSN。
+    权重采用"存储原始度量值 + 按需惰性计算"的设计: identity/coverage/bitscore 三个原始值随边一起存储,不固化成单一权重数字, 便于后续(如 MCL
+    细分阶段)按需切换权重公式而无需重新构建 SSN。
 
-    coverage 口径说明(代码深度检查问题10, 2026-11-29 与用户确认: 只补文档, 不统一口径):
-    `--cov-mode` 只作用于"纳入判据"(`passes_inclusion_cutoff`, 决定一次比对是否成边)。
-    边上存储的 `coverage` 固定取 `min(query_cover, subject_cover)`(即 `AlignmentResult.coverage`),
-    由它派生的 MCL 边权、高置信判定(`cutoff_c`)、折叠(collapse)筛选也都固定用该双向最小值。
-    cov-mode=0(默认)时二者等价; cov-mode=1/2 下后者比纳入判据更严格(方向是保守的,
-    不会产生错边), 即可能出现"通过纳入判据成边, 但 coverage 低于 cutoff_c"的边。
+    coverage 口径说明(只补文档, 不统一口径): `--cov-mode` 只作用于"纳入判据"(`passes_inclusion_cutoff`, 决定一次比对是否成边)。边上存储的
+    `coverage` 固定取 `min(query_cover, subject_cover)`(即 `AlignmentResult.coverage`), 由它派生的 MCL
+    边权、高置信判定(`cutoff_c`)、折叠(collapse)筛选也都固定用该双向最小值。 cov-mode=0(默认)时二者等价; cov-mode=1/2
+    下后者比纳入判据更严格(方向是保守的, 不会产生错边), 即可能出现"通过纳入判据成边, 但 coverage 低于 cutoff_c"的边。
     """
 
     source: str
@@ -168,22 +153,14 @@ class SSNEdge:
     identity: float
     coverage: float
     bitscore: float = 0.0
-    # 与 AlignmentResult.query_length/subject_length 对应, 从产生该边的比对结果
-    # 转存而来, 为未来 MCL 权重归一化(如 OrthoFinder 式长度校正)预留,
-    # 默认 0 表示未知(2026-10-02 与用户确认)。source/target 对应 query/subject
-    # 的先后关系由构造方保证一致, 不在本类内部做强制校验。
-    #
-    # bitscore 方向约定说明(第二轮漏洞7, 2026-10-03 与用户确认, 文档澄清、
-    # 不改动逻辑): bitscore 是有方向性的量(query→subject 与 subject→query
-    # 的比对结果数值可能不同)。SSNBuilderStage 的 full 模式在
-    # _complete_cross_genome_member_edges() 中跨基因组补边时, 只按
-    # genome_id 字典序固定一个方向发起比对(genome_a < genome_b 时以
-    # genome_a 的基因作 query、genome_b 的基因作 subject), 不会反向再比对
-    # 一次。因此 source/target 对应的 query/subject 身份(以及由此而来的
-    # bitscore、source_length/target_length)由"谁的 genome_id 字典序更小"
-    # 决定, 是一个人为约定而非语义上的"真实"query/subject 关系。使用
-    # --edge-weight-mode bitscore 时, 边权重会按此约定确定性产生(同一输入
-    # 多次运行结果一致), 但数值本身受"谁排前"影响, 不代表双向比对的对称值。
+    # 与 AlignmentResult.query_length/subject_length 对应, 从产生该边的比对结果转存而来, 为未来 MCL 权重归一化(如 OrthoFinder
+    # 式长度校正)预留, 默认 0 表示未知。source/target 对应 query/subject的先后关系由构造方保证一致, 不在本类内部做强制校验。
+    # bitscore 方向约定说明(文档澄清, 不改动逻辑): bitscore 是有方向性的量(query→subject 与
+    # subject→query的比对结果数值可能不同)。SSNBuilderStage 的 full 模式在_complete_cross_genome_member_edges()
+    # 中跨基因组补边时, 只按 genome_id 字典序固定一个方向发起比对(genome_a < genome_b 时以 genome_a 的基因作 query、genome_b 的基因作
+    # subject), 不会反向再比对一次。因此 source/target 对应的 query/subject 身份(以及由此而来的
+    # bitscore、source_length/target_length)由"谁的 genome_id 字典序更小"决定, 是一个人为约定而非语义上的"真实"query/subject
+    # 关系。使用--edge-weight-mode bitscore 时, 边权重会按此约定确定性产生(同一输入多次运行结果一致), 但数值本身受"谁排前"影响, 不代表双向比对的对称值。
     source_length: int = 0
     target_length: int = 0
 
@@ -220,9 +197,8 @@ class SSNEdge:
         return hash(self._pair_key())
 
 
-# SSNEdge.weight() 支持的合法 mode 取值(用于 CLI --edge-weight-mode 的参数
-# 校验, 2026-10-02 与用户确认, 不包含向后兼容别名 identity_only/coverage_only,
-# 对外只暴露这5个正式名称)。
+# SSNEdge.weight() 支持的合法 mode 取值(用于 CLI --edge-weight-mode 的参数校验, 不包含向后兼容别名
+# identity_only/coverage_only, 对外只暴露这5个正式名称)。
 VALID_EDGE_WEIGHT_MODES = (
     "identity",
     "coverage",
@@ -262,9 +238,7 @@ class GenomeIntraResult:
     n_representatives: int = 0
     genome_index: Any = None   # AlignerPort.build_index 返回的持久化索引 handle,
                                  # 供 GlobalJoinStage 复用, 避免重复建库(见 v2 设计文档 2.4节)
-    # 本基因组全对全比对的原始结果(不限于代表-成员, 也包括成员-成员),
-    # 供 SSNBuilderStage 补边时直接复用, 避免对同一基因组内已经比对过的基因对
-    # 重复发起比对(2026-10-02 与用户确认)。
+    # 本基因组全对全比对的原始结果(不限于代表-成员, 也包括成员-成员), 供 SSNBuilderStage 补边时直接复用, 避免对同一基因组内已经比对过的基因对重复发起比对。
     pairwise_hits: List["AlignmentResult"] = field(default_factory=list)
 
 
@@ -281,13 +255,13 @@ class GlobalRepresentativeLibrary:
     clusters: List[Cluster] = field(default_factory=list)
     gene_to_cluster: Dict[str, str] = field(default_factory=dict)  # 代表基因id -> cluster_id
     _genes_by_id: Dict[str, "Gene"] = field(default_factory=dict, repr=False)
-    # cluster_id -> Cluster 的索引, 与 self.clusters 保持同步(新增簇时一并写入),
-    # 使 get_cluster 从 O(n) 线性扫描降为 O(1) 字典查找(2026-10-02 修复低危1,
-    # global_join_stage._decide_and_apply 对每个命中都会调用一次 get_cluster,
-    # 大样本下原实现会退化为 O(命中数 × 簇数))。
+    # cluster_id -> Cluster 的索引, 与 self.clusters 保持同步(新增簇时一并写入), 使 get_cluster 从 O(n) 线性扫描降为 O(1)
+    # 字典查找(修复低危1, global_join_stage._decide_and_apply 对每个命中都会调用一次 get_cluster, 大样本下原实现会退化为 O(命中数 ×
+    # 簇数))。
     _cluster_index: Dict[str, Cluster] = field(default_factory=dict, repr=False)
 
     def get_cluster(self, cluster_id: str) -> Optional[Cluster]:
+        """按 cluster_id 取簇(含已失效的旧簇); 不存在返回 None。"""
         return self._cluster_index.get(cluster_id)
 
     def representative_genes(self) -> List["Gene"]:
@@ -369,10 +343,12 @@ class GlobalRepresentativeLibrary:
 
     @property
     def n_active_clusters(self) -> int:
+        """现役(active=True)簇的数量。"""
         return sum(1 for c in self.clusters if c.active)
 
     @property
     def n_representatives(self) -> int:
+        """现役簇的代表基因总数。"""
         return sum(len(c.representative_ids) for c in self.clusters if c.active)
 
 
@@ -380,10 +356,8 @@ class GlobalRepresentativeLibrary:
 class IncrementalResult:
     """Step3(增量并入全局代表库)的最终输出。
 
-    `cluster_counter`(2026-10-02, 第8步持久化/--append 设计): 记录本次运行
-    结束时 `GlobalJoinStage._cluster_counter` 的当前值, 供下一次 `--append`
-    时作为 `initial_cluster_counter` 传入, 使新基因组产生的 cluster_id 能
-    接续历史编号, 不与历史簇冲突。
+    `cluster_counter`(持久化/--append 设计): 记录本次运行结束时 `GlobalJoinStage._cluster_counter` 的当前值, 供下一次
+    `--append`时作为 `initial_cluster_counter` 传入, 使新基因组产生的 cluster_id 能接续历史编号, 不与历史簇冲突。
     """
 
     global_lib: GlobalRepresentativeLibrary = field(default_factory=GlobalRepresentativeLibrary)
@@ -392,19 +366,14 @@ class IncrementalResult:
     n_clusters_final: int = 0
     n_representatives_final: int = 0
     cluster_counter: int = 0
-    # 新增(2026-10-03, 接触判据/纳入判据解耦设计方案): 接触关系映射。
-    # key = target 基因组 id, value = "接触了该基因组"的全局簇 id 集合。
-    # GlobalJoinStage 按宽松的接触判据(evalue)记录, SSNBuilderStage full
-    # 补边据此决定"哪些簇的成员需要被搜", 与"合并(纳入判据)"解耦。
+    # 新增(接触判据/纳入判据解耦设计方案): 接触关系映射。 key = target 基因组 id, value = "接触了该基因组"的全局簇 id 集合。 GlobalJoinStage
+    # 按宽松的接触判据(evalue)记录, SSNBuilderStage full补边据此决定"哪些簇的成员需要被搜", 与"合并(纳入判据)"解耦。
     touching_map: Dict[str, Set[str]] = field(default_factory=dict)
 
 
-# 补边模式(Step4+5 合并, SSNBuilderStage, 与用户确认, 2026-10-02):
-# none = 不补边, 仅保留代表-代表边(稀疏SSN);
-# representative_member = 默认, 补"代表-成员"边, 复用 IntraGenomeStage 已有
-#   结果, 不产生任何新比对;
-# full = 在 representative_member 基础上, 补全簇内全部基因对(含成员-成员)
-#   关系, 同基因组内部分依旧复用已有结果, 仅跨基因组的成员对才真正发起新比对。
+# 补边模式(Step4+5 合并, SSNBuilderStage): none = 不补边, 仅保留代表-代表边(稀疏SSN); representative_member = 默认,
+# 补"代表-成员"边, 复用 IntraGenomeStage 已有结果, 不产生任何新比对; full = 在 representative_member 基础上,
+# 补全簇内全部基因对(含成员-成员)关系, 同基因组内部分依旧复用已有结果, 仅跨基因组的成员对才真正发起新比对。
 EDGE_COMPLETION_NONE = "none"
 EDGE_COMPLETION_REPRESENTATIVE_MEMBER = "representative_member"
 EDGE_COMPLETION_FULL = "full"
@@ -419,9 +388,8 @@ VALID_EDGE_COMPLETION_MODES = (
 class CompleteSSN:
     """SSNBuilderStage(合并 Step4 稀疏SSN构建 + Step5 最终补边)的最终输出。
 
-    与用户确认(2026-10-02): 对于 full 模式下规模过大的簇("巨簇"), 本阶段仅
-    做信息提醒(日志 warning), 不做自动降级或拆分 —— 避免悄悄产出有损/近似的
-    SSN, 把"是否要为此付出更长运行时间"的决定权交还给用户。
+    对于 full 模式下规模过大的簇("巨簇"), 本阶段仅做信息提醒(日志 warning), 不做自动降级或拆分 —— 避免悄悄产出有损/近似的 SSN,
+    把"是否要为此付出更长运行时间"的决定权交还给用户。
     """
 
     edges: Set["SSNEdge"] = field(default_factory=set)
@@ -439,4 +407,5 @@ class OrthologFamily:
 
     @property
     def size(self) -> int:
+        """家族的成员基因数。"""
         return len(self.member_genes)

@@ -1,29 +1,26 @@
-"""Pipeline: 串联 engine/ 五个 Stage 的编排层(第5步, 2026-10-02; 第8步
-持久化/resume/append 扩展, 2026-10-02)。
+"""Pipeline: 串联 engine/ 五个 Stage 的编排层(含持久化/resume/append 扩展)。
 
-设计依据: 与用户多轮讨论确认(见 docs/开发进度.md):
+设计依据: 多轮讨论确认(见 docs/开发进度.md):
 - 不单独新建 `incremental_engine.py`, "增量并入"的核心算法已完整实现在
   `engine/global_join_stage.py` 里, Stage 编排顺序这件事直接放进本文件即可。
 - `Pipeline.run()` 只负责编排 5 个 Stage 的调用顺序 + 通过 `RepositoryPort`
   做每个 Stage 产出的存取, 不负责生成摘要 dict/写 json/打印等表现层逻辑
   (这些仍由 cli.py 负责, 以便未来非 CLI 调用方式 (如 Python API) 可以直接
   复用 `Pipeline`)。
-- 本次不做"朴素全量比对 vs 增量结果等价性"的端到端集成测试(已与用户确认暂缓)。
+- 本次不做"朴素全量比对 vs 增量结果等价性"的端到端集成测试(暂缓)。
 
-第8步(2026-10-02, 与用户确认): `--resume`/`--append` 均依托 `RepositoryPort`
-(实际为 `FileRepository`, 持久化到 `linc_work/state/`)已持久化的步骤结果:
+持久化: `--resume`/`--append` 均依托 `RepositoryPort` (实际为 `FileRepository`, 持久化到
+`linc_work/state/`)已持久化的步骤结果:
 - `resume()`: 按 genomes->intra_results->join_result->complete_ssn->families 的
   顺序检查哪些 Stage 已持久化过, 从中断点接着跑完剩余 Stage;
-- `append()`: 新基因组只跑 GenomeLoadStage+IntraGenomeStage, 再与历史
-  `join_result` 接续运行 GlobalJoinStage(传入 `initial_global_lib` 等),
-  SSNBuilderStage/FamilyRefineStage 对合并后的完整数据全量重跑
-  (不做增量优化, 保证正确性优先, 与用户确认一致)。
+- `append()`: 新基因组只跑 GenomeLoadStage+IntraGenomeStage, 再与历史 `join_result` 接续运行 GlobalJoinStage(传入
+  `initial_global_lib` 等), SSNBuilderStage/FamilyRefineStage 对合并后的完整数据全量重跑(不做增量优化, 保证正确性优先)。
 """
 import logging
 import os
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from .core.entities import (
     CompleteSSN,
@@ -45,8 +42,7 @@ logger = logging.getLogger(__name__)
 
 
 class IndexMissingError(RuntimeError):
-    """`--resume` 时发现历史 state 引用的比对索引已缺失(第二轮漏洞5,
-    2026-10-03 与用户确认)。
+    """`--resume` 时发现历史 state 引用的比对索引已缺失。
 
     `GenomeIntraResult.genome_index` 只是 `AlignerPort.build_index` 返回的
     不透明 handle(如 mmseqs/diamond 的 DB 路径), state pkl 只持久化这个
@@ -58,8 +54,7 @@ class IndexMissingError(RuntimeError):
 
 
 class ConfigMismatchError(RuntimeError):
-    """`--resume`/`--append` 时发现本次算法参数与历史运行不一致(工程审查
-    问题1, 2026-10-03 与用户确认)。
+    """`--resume`/`--append` 时发现本次算法参数与历史运行不一致。
 
     历史上 `resume()`/`append()` 会直接复用历史 state(用旧参数算出的
     `intra_results`/`join_result` 等)并用本次(可能不同的)参数继续跑后续
@@ -84,31 +79,22 @@ class PipelineConfig:
     inflation: float = 1.5
     edge_weight_mode: str = "identity_x_coverage"
     edge_weight_alpha: float = 0.5
-    # 2026-11-25 与用户确认: 基因数 < 该值的连通分量不做 MCL 细分, 直接输出
+    # 基因数 < 该值的连通分量不做 MCL 细分, 直接输出
     mcl_min_component_size: int = 5
-    # 数据管理优化第3项(2026-10-03 与用户确认): 默认 False 即各 Stage 用完
-    # search()/mcl 产生的中间文件即删, 避免 `linc_work` 无限累积; 设为
-    # True 保留全部中间产物以便调试(索引目录/state pkl 不受影响, 始终保留)。
+    # 默认 False 即各 Stage 用完 search()/mcl 产生的中间文件即删, 避免 `linc_work` 无限累积; 设为 True
+    # 保留全部中间产物以便调试(索引目录/state pkl 不受影响, 始终保留)。
     keep_intermediate: bool = False
-    # 工程审查问题9(2026-10-03 与用户确认): 传给 mcl 的 `-te` 线程数(合并
-    # 为全图一次mcl调用后, 通过 mcl 自身多线程利用多核); 0 表示不显式指定。
-    # 纯性能参数, 不影响算法结果, 已在 `_check_config_consistency` 中排除,
-    # 不参与 resume/append 的参数一致性校验(修改线程数不应触发强制重算)。
+    # 传给 mcl 的 `-te` 线程数(合并为全图一次mcl调用后, 通过 mcl 自身多线程利用多核); 0 表示不显式指定。纯性能参数, 不影响算法结果, 已在
+    # `_check_config_consistency` 中排除, 不参与 resume/append 的参数一致性校验(修改线程数不应触发强制重算)。
     threads: int = 0
-    # 新增(2026-10-04, 与用户确认): 搜索阶段(mmseqs/diamond)的 evalue 阈值,
-    # 即 aligner 的 -e 参数, 决定"哪些 hit 会被搜出来"。语义参数, 影响结果,
+    # 新增: 搜索阶段(mmseqs/diamond)的 evalue 阈值, 即 aligner 的 -e 参数, 决定"哪些 hit 会被搜出来"。语义参数, 影响结果,
     # 纳入一致性校验(不加进 non_semantic_fields)。
     search_evalue: float = 1e-5
-    # 调试出口(2026-10-03 与用户确认): 非空时, GlobalJoinStage/SSNBuilderStage
-    # 会把 cutoff 过滤之前的全部原始比对 hit(含低 identity 的)落盘到该目录,
-    # 供离线 RBB 等验证脚本使用。纯调试参数, 不改变任何算法逻辑, 不影响结果,
-    # 已加入 non_semantic_fields, 不参与 resume/append 的参数一致性校验。
+    # 调试出口: 非空时, GlobalJoinStage/SSNBuilderStage会把 cutoff 过滤之前的全部原始比对 hit(含低 identity 的)落盘到该目录, 供离线
+    # RBB 等验证脚本使用。纯调试参数, 不改变任何算法逻辑, 不影响结果, 已加入 non_semantic_fields, 不参与 resume/append 的参数一致性校验。
     dump_raw_hits: Optional[str] = None
-    # 新增(2026-10-04, 接触判据/纳入判据解耦设计方案): 接触判据的 evalue
-    # 阈值。None = 最宽松(所有 search 返回的 hit 都算接触, 即 evalue <= 搜索
-    # 阈值); 设为更小值(如 1e-10)可收紧"接触"、减少 full 补边的搜索量
-    # (性能旋钮)。语义参数, 影响结果, 纳入一致性校验(不加进
-    # non_semantic_fields)。
+    # 新增(接触判据/纳入判据解耦设计方案): 接触判据的 evalue阈值。None = 最宽松(所有 search 返回的 hit 都算接触, 即 evalue <= 搜索阈值);
+    # 设为更小值(如 1e-10)可收紧"接触"、减少 full 补边的搜索量(性能旋钮)。语义参数, 影响结果, 纳入一致性校验(不加进 non_semantic_fields)。
     touch_evalue: Optional[float] = None
     # 新增(折叠式家族聚类设计方案): full_graph=现有行为(全 SSN 上 MCL); collapsed=
     # 高相似(>=cutoff_ii)成员折叠到代表上, 仅在代表图上 MCL 后再展开。
@@ -154,16 +140,11 @@ class Pipeline:
     ) -> None:
         """校验 `intra_results` 中每个非空 `genome_index` 对应的索引仍可用。
 
-        `--resume` 从历史 state 加载 `intra_results` 时调用(第二轮
-        漏洞5, 2026-10-03 与用户确认): 后续 Stage(GlobalJoinStage/
-        SSNBuilderStage)会直接复用这些 handle 发起 `search`, 若对应索引
-        已被用户手动删除, 应在此处提前失败并给出清晰指引, 而不是让比对
-        工具子进程崩溃。
+        `--resume` 从历史 state 加载 `intra_results` 时调用: 后续 Stage(GlobalJoinStage/
+        SSNBuilderStage)会直接复用这些 handle 发起 `search`, 若对应索引已被用户手动删除, 应在此处提前失败并给出清晰指引, 而不是让比对工具子进程崩溃。
 
-        代码深度检查问题7(2026-11-29 与用户确认): `append()` 在
-        `edge_completion_mode == "full"` 且未触发 --force 重算时也调用本方法
-        (full 模式补边会复用历史基因组的索引作为 target), `action` 用于区分
-        `resume`/`append` 两种场景的报错文字。
+        `append()` 在 `edge_completion_mode == "full"` 且未触发 --force 重算时也调用本方法(full 模式补边会复用历史基因组的索引作为
+        target), `action` 用于区分 `resume`/`append` 两种场景的报错文字。
         """
         if action not in ("resume", "append"):
             raise ValueError(f"Unknown action: {action!r}")
@@ -196,9 +177,7 @@ class Pipeline:
             )
 
     def _check_config_consistency(self, force: bool, action: str) -> bool:
-        """校验本次算法参数(`self._config`)与历史持久化的参数是否一致
-        (工程审查问题1, 2026-10-03 与用户确认; force 风险修复, 2026-10-03
-        与用户再次确认)。
+        """校验本次算法参数(`self._config`)与历史持久化的参数是否一致。
 
         历史 state 不存在 `config.pkl`(本次改动之前写入的旧版 state)时,
         视为"无法校验", 只打印 warning 并放行(与 `input_signature` 旧格式
@@ -223,18 +202,16 @@ class Pipeline:
             )
             return False
         current_config = asdict(self._config)
-        # 工程审查问题9(2026-10-03 与用户确认): `threads` 是纯性能参数
-        # (传给 mcl 的 `-te` 线程数), 不影响算法结果, 修改它不应被视为
-        # "参数不一致"而触发 ConfigMismatchError/强制重算。
+        # `threads` 是纯性能参数(传给 mcl 的 `-te` 线程数), 不影响算法结果, 修改它不应被视为"参数不一致"而触发
+        # ConfigMismatchError/强制重算。
         non_semantic_fields = {"threads", "dump_raw_hits"}
         # 旧版 config 不含 family_mode / search_evalue / touch_evalue 时按默认值视为一致。
         historical_config = dict(historical_config)
         historical_config.setdefault("family_mode", "full_graph")
         historical_config.setdefault("search_evalue", 1e-5)
         historical_config.setdefault("touch_evalue", None)
-        # 旧版 config 不含 mcl_min_component_size: 旧行为只跳过 size=1 的孤立节点,
-        # 等价于阈值 2(2026-11-25), 因此按 2 视为历史值, 与新默认值 5 比较时
-        # 会如实报告不一致(避免新旧阈值产出的结果被悄悄混用)。
+        # 旧版 config 不含 mcl_min_component_size: 旧行为只跳过 size=1 的孤立节点, 等价于阈值 2, 因此按 2 视为历史值, 与新默认值 5
+        # 比较时会如实报告不一致(避免新旧阈值产出的结果被悄悄混用)。
         historical_config.setdefault("mcl_min_component_size", 2)
         mismatched = {
             key: (historical_config.get(key), current_config[key])
@@ -318,6 +295,11 @@ class Pipeline:
         initial_cluster_counter: int = 0,
         initial_touching_map=None,
     ) -> IncrementalResult:
+        """按 `PipelineConfig` 构造 `GlobalJoinStage` 并运行, 返回 `IncrementalResult`。
+
+        `initial_*` 四个参数仅用于 `--append`: 传入历史全局库、稀疏边、簇计数器和
+        touching_map, 让本次在历史基础上继续并入 `loaded_genomes`; 首次运行全部省略。
+        """
         config = self._config
         join_stage = GlobalJoinStage(
             aligner=self._aligner,
@@ -383,6 +365,12 @@ class Pipeline:
         join_result: IncrementalResult,
         collapse_map: Optional[Dict[str, str]] = None,
     ) -> List[OrthologFamily]:
+        """按 `PipelineConfig` 构造 `FamilyRefineStage` 并运行, 返回同源家族列表。
+
+        collapse_map 为 None 时由 `_collapse_map` 按 family_mode 现算(非 collapsed 模式为空);
+        调用方也可传入已算好的映射, 以保证与 SSN 阶段用同一份。
+        会把全部局部簇成员的基因 id 传给 Stage, 使零边的孤立基因也能成为独立家族。
+        """
         config = self._config
         if collapse_map is None:
             collapse_map = self._collapse_map(intra_results, join_result)
@@ -395,9 +383,8 @@ class Pipeline:
             threads=config.threads,
             mcl_min_component_size=config.mcl_min_component_size,
         )
-        # 传入全部基因id, 以便零边的孤立基因也能被显式补成图节点, 避免在
-        # nx.connected_components() 中被静默忽略而从最终家族结果中消失
-        # (2026-10-02 修复, 详见 family_refine_stage.py 模块docstring)。
+        # 传入全部基因id, 以便零边的孤立基因也能被显式补成图节点, 避免在 nx.connected_components() 中被静默忽略而从最终家族结果中消失(详见
+        # family_refine_stage.py 模块docstring)。
         all_gene_ids = {
             gene_id
             for intra in intra_results.values()
@@ -442,12 +429,9 @@ class Pipeline:
         )
         self._repository.save_families(families)
 
-        # 工程审查问题1(2026-10-03 与用户确认; 2026-10-03 再次确认挪到末尾):
-        # 持久化本次运行使用的全部算法参数, 供后续 --resume/--append 校验
-        # 一致性。必须等全部 Stage 产出都已成功落盘之后才保存, 否则一旦中途
-        # 崩溃, config.pkl 会被"提前"更新为本次参数, 而部分 Stage 产出仍是
-        # 旧参数(甚至是上一次运行遗留)的残留文件, 导致下次 resume 时一致性
-        # 校验对比的是"已经被更新过的历史 config", 无法察觉这个不一致。
+        # (挪到末尾): 持久化本次运行使用的全部算法参数, 供后续 --resume/--append 校验一致性。必须等全部 Stage 产出都已成功落盘之后才保存, 否则一旦中途崩溃,
+        # config.pkl 会被"提前"更新为本次参数, 而部分 Stage 产出仍是旧参数(甚至是上一次运行遗留)的残留文件, 导致下次 resume
+        # 时一致性校验对比的是"已经被更新过的历史 config", 无法察觉这个不一致。
         self._repository.save_config(asdict(self._config))
 
         return PipelineResult(
@@ -459,19 +443,16 @@ class Pipeline:
         )
 
     def resume(self, genome_files: List[str], force: bool = False) -> PipelineResult:
-        """从上次中断处接着跑完剩余 Stage(2026-10-02, 第8步)。
+        """从上次中断处接着跑完剩余 Stage。
 
         要求 `genome_files` 与历史 `-i` 签名一致(由 cli.py 校验后调用本方法,
         本方法内部不再重复校验, 专注于"从哪个 Stage 接着跑")。
 
-        `force`: 若本次算法参数与历史持久化的参数不一致, 默认抛出
-        `ConfigMismatchError`; 传入 `force=True` 则记 warning + 持久化审计
-        记录后继续执行, 并强制忽略所有已持久化的 Stage 缓存、从
-        IntraGenomeStage 开始用新参数对全部基因组重算(工程审查问题1,
-        2026-10-03 与用户确认; force 风险修复, 2026-10-03 与用户再次确认)。
+        `force`: 若本次算法参数与历史持久化的参数不一致, 默认抛出 `ConfigMismatchError`; 传入 `force=True` 则记 warning +
+        持久化审计记录后继续执行, 并强制忽略所有已持久化的 Stage 缓存、从 IntraGenomeStage 开始用新参数对全部基因组重算。
         """
         repo = self._repository
-        # 代码深度检查问题3(2026-11-26): 先处理上次 append 崩溃遗留的未完成批量提交。
+        # 先处理上次 append 崩溃遗留的未完成批量提交。
         repo.recover_pending_commit()
         forced_override = self._check_config_consistency(force=force, action="resume")
 
@@ -483,11 +464,9 @@ class Pipeline:
 
         loaded_genomes = self._loaded_only(genomes)
 
-        # force 风险修复(2026-10-03 与用户确认, 风险1): 一旦检测到参数不
-        # 一致且用户显式 --force, 不能再信任任何已持久化的 intra_results/
-        # join_result/complete_ssn/families 缓存(它们可能是用旧参数算出的)
-        # ——必须强制忽略缓存, 从 IntraGenomeStage 开始用本次新参数对全部
-        # 历史基因组重新计算, 避免同一次产出里混用新旧参数。
+        # 一旦检测到参数不一致且用户显式 --force, 不能再信任任何已持久化的 intra_results/
+        # join_result/complete_ssn/families 缓存(它们可能是用旧参数算出的)——必须强制忽略缓存, 从 IntraGenomeStage
+        # 开始用本次新参数对全部历史基因组重新计算, 避免同一次产出里混用新旧参数。
         if forced_override or not repo.has_intra_results():
             intra_results = self._run_intra(loaded_genomes)
             repo.save_intra_results(intra_results)
@@ -525,9 +504,7 @@ class Pipeline:
         else:
             families = repo.load_families()
 
-        # 工程审查问题1(2026-10-03 与用户确认; 2026-10-03 再次确认挪到末尾):
-        # 待全部 Stage 产出都已成功落盘(或确认复用历史缓存无误)后才保存本次
-        # 参数, 避免中途崩溃导致 config.pkl 与实际落盘的 Stage 结果不一致。
+        # (挪到末尾): 待全部 Stage 产出都已成功落盘(或确认复用历史缓存无误)后才保存本次参数, 避免中途崩溃导致 config.pkl 与实际落盘的 Stage 结果不一致。
         repo.save_config(asdict(self._config))
 
         return PipelineResult(
@@ -539,25 +516,21 @@ class Pipeline:
         )
 
     def append(self, new_genome_files: List[str], force: bool = False) -> PipelineResult:
-        """把 `new_genome_files` 追加到历史完整结果上(2026-10-02, 第8步)。
+        """把 `new_genome_files` 追加到历史完整结果上。
 
-        要求历史状态是一次完整运行的结果(由 cli.py 在调用前校验 5 个 Stage
-        均已持久化, 本方法假定这一前提已满足)。流程(与用户确认):
+        要求历史状态是一次完整运行的结果(由 cli.py 在调用前校验 5 个 Stage均已持久化, 本方法假定这一前提已满足)。流程:
         - 新基因组只跑 GenomeLoadStage + IntraGenomeStage;
         - 与历史 `join_result` 接续运行 GlobalJoinStage(新基因组按 Order-D
           并入历史全局库, cluster_id 从历史计数器接续);
         - SSNBuilderStage/FamilyRefineStage 对"历史+新增"合并后的完整数据
           全量重跑(不做增量优化, 保证正确性优先)。
 
-        `force`: 若本次算法参数与历史持久化的参数不一致, 默认抛出
-        `ConfigMismatchError`; 传入 `force=True` 则记 warning + 持久化审计
-        记录后继续执行, 并强制对**全部历史基因组**用新参数重算
-        IntraGenomeStage、放弃增量并入优化、从头对全部基因组重跑
-        GlobalJoinStage(工程审查问题1, 2026-10-03 与用户确认; force 风险
-        修复, 2026-10-03 与用户再次确认)。
+        `force`: 若本次算法参数与历史持久化的参数不一致, 默认抛出 `ConfigMismatchError`; 传入 `force=True` 则记 warning +
+        持久化审计记录后继续执行, 并强制对**全部历史基因组**用新参数重算 IntraGenomeStage、放弃增量并入优化、从头对全部基因组重跑
+        GlobalJoinStage。
         """
         repo = self._repository
-        # 代码深度检查问题3(2026-11-26): 先处理上次 append 崩溃遗留的未完成批量提交。
+        # 先处理上次 append 崩溃遗留的未完成批量提交。
         repo.recover_pending_commit()
         forced_override = self._check_config_consistency(force=force, action="append")
 
@@ -565,11 +538,9 @@ class Pipeline:
         historical_intra = repo.load_intra_results()
         historical_join = repo.load_join_result()
 
-        # 代码深度检查问题7(2026-11-29 与用户确认): 只有 full 模式的跨基因组补边
-        # 会复用历史基因组索引作为 target; none/representative_member 模式用不到,
-        # 不检查以免无谓拒绝。forced_override 时历史基因组会被重算并重建索引,
-        # 也无需检查。能走到这里说明本次模式与历史模式一致(否则上面已抛错)。
-        # 放在加载新基因组之前, 让缺失索引尽早、明确地失败。
+        # 只有 full 模式的跨基因组补边会复用历史基因组索引作为 target; none/representative_member 模式用不到,
+        # 不检查以免无谓拒绝。forced_override 时历史基因组会被重算并重建索引, 也无需检查。能走到这里说明本次模式与历史模式一致(否则上面已抛错)。放在加载新基因组之前,
+        # 让缺失索引尽早、明确地失败。
         if self._config.edge_completion_mode == "full" and not forced_override:
             self._check_genome_indexes(historical_intra, action="append")
 
@@ -583,13 +554,9 @@ class Pipeline:
         merged_genomes = {**historical_genomes, **new_genomes}
         merged_loaded = self._loaded_only(merged_genomes)
 
-        # force 风险修复(2026-10-03 与用户确认, 风险1): append 场景下
-        # `historical_intra`/`historical_join` 是用"历史参数"算出的, 若
-        # 本次参数不一致且用户 --force 放行, 不能让历史基因组继续复用旧
-        # 参数产出——必须用新参数对**全部历史基因组**重新跑 IntraGenomeStage,
-        # 并放弃"接续历史 join_result 增量并入"的优化路径, 改为对
-        # "历史+新增"全部基因组从头跑一次 GlobalJoinStage, 避免新旧参数在
-        # 同一次产出里混搭。
+        # append 场景下 `historical_intra`/`historical_join` 是用"历史参数"算出的, 若本次参数不一致且用户
+        # --force 放行, 不能让历史基因组继续复用旧参数产出——必须用新参数对**全部历史基因组**重新跑 IntraGenomeStage, 并放弃"接续历史
+        # join_result 增量并入"的优化路径, 改为对"历史+新增"全部基因组从头跑一次 GlobalJoinStage, 避免新旧参数在同一次产出里混搭。
         if forced_override:
             historical_loaded = self._loaded_only(historical_genomes)
             historical_intra = self._run_intra(historical_loaded)
@@ -605,11 +572,8 @@ class Pipeline:
                 initial_cluster_counter=historical_join.cluster_counter,
                 initial_touching_map=historical_join.touching_map,
             )
-            # 代码深度检查问题8(2026-11-29 与用户确认): 历史 join_result 的
-            # touching_map 接续传入, GlobalJoinStage 会与新基因组的接触记录合并,
-            # 并把已被合并失效的历史簇 id 重映射到现役簇(只处理历史条目), 避免
-            # append 后历史基因组的"接触放宽"丢失。--force 重算分支是从头全量
-            # 运行, 无需传入。
+            # 历史 join_result 的 touching_map 接续传入, GlobalJoinStage 会与新基因组的接触记录合并, 并把已被合并失效的历史簇 id
+            # 重映射到现役簇(只处理历史条目), 避免 append 后历史基因组的"接触放宽"丢失。--force 重算分支是从头全量运行, 无需传入。
 
         collapse_map = self._collapse_map(merged_intra_results, join_result)
         complete_ssn = self._run_ssn(
@@ -619,15 +583,10 @@ class Pipeline:
             complete_ssn, merged_intra_results, join_result, collapse_map
         )
 
-        # 注意: `-i` 对应的 input_signature 不随 append 变化(`-i` 始终代表
-        # 历史基础数据集, 只有 `-a` 每次追加的新目录才变化, 2026-10-02 与
-        # 用户确认), 因此这里不更新 input_signature, 只更新实际的 Stage 产出。
-        #
-        # 代码深度检查问题3(2026-11-26 与用户确认): 五个 Stage 产出与 config 并入
-        # 同一次两阶段原子提交, 中途崩溃时要么整批生效、要么整批不生效(下次启动
-        # 由 recover_pending_commit() 前滚或清理), 不会出现 genomes 已含新基因组
-        # 而 intra/join 仍是旧的混杂状态。config 同生共死, 取代原先"config 最后
-        # 单独保存"的做法。
+        # 注意: `-i` 对应的 input_signature 不随 append 变化(`-i` 始终代表历史基础数据集, 只有 `-a` 每次追加的新目录才变化), 因此这里不更新
+        # input_signature, 只更新实际的 Stage 产出。
+        # 五个 Stage 产出与 config 并入同一次两阶段原子提交, 中途崩溃时要么整批生效、要么整批不生效(下次启动由 recover_pending_commit()
+        # 前滚或清理), 不会出现 genomes 已含新基因组而 intra/join 仍是旧的混杂状态。config 同生共死, 取代原先"config 最后单独保存"的做法。
         repo.commit_state_batch(
             {
                 "genomes": merged_genomes,
@@ -639,11 +598,9 @@ class Pipeline:
             }
         )
 
-        # 数据管理优化第1项(2026-10-03 与用户确认): append 审计轨迹——记录
-        # 本次追加的原始文件/目录、实际新增的 genome_id 列表。
-        # `skipped_genome_ids` 字段预留给未来可能出现的"静默跳过重复"场景,
-        # 当前 `GenomeLoadStage._check_genome_id_conflicts` 遇到重复
-        # genome_id 会直接抛异常中止, 不存在静默跳过, 因此该字段目前恒为空。
+        # append 审计轨迹——记录本次追加的原始文件/目录、实际新增的 genome_id 列表。 `skipped_genome_ids`
+        # 字段预留给未来可能出现的"静默跳过重复"场景, 当前 `GenomeLoadStage._check_genome_id_conflicts` 遇到重复 genome_id
+        # 会直接抛异常中止, 不存在静默跳过, 因此该字段目前恒为空。
         repo.append_audit_log(
             {
                 "timestamp": datetime.now().isoformat(),

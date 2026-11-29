@@ -21,6 +21,7 @@ class _DisjointSet:
         self._rank: Dict[str, int] = {n: 0 for n in nodes}
 
     def find(self, x: str) -> str:
+        """返回 x 所在集合的根节点, 并对查找路径做路径压缩。"""
         root = x
         while self._parent[root] != root:
             root = self._parent[root]
@@ -30,6 +31,7 @@ class _DisjointSet:
         return root
 
     def union(self, x: str, y: str) -> None:
+        """合并 x 与 y 所在的集合(已在同一集合则不做事), 按秩把矮树挂到高树下。"""
         root_x, root_y = self.find(x), self.find(y)
         if root_x == root_y:
             return
@@ -41,6 +43,7 @@ class _DisjointSet:
             self._rank[root_x] += 1
 
     def groups(self) -> List[Set[str]]:
+        """返回当前全部互不相交的集合(每个集合是同一根下的节点)。"""
         buckets: Dict[str, Set[str]] = {}
         for node in self._parent:
             root = self.find(node)
@@ -62,7 +65,6 @@ class UnionFindClustering:
         return dsu.groups()
 
     def cleanup(self, index_id: Optional[str] = None) -> None:
-        """UnionFind 实现不落盘任何中间文件, 本方法为满足 ClusteringPort
-        接口而提供, 无需做任何事(2026-10-03 与用户确认)。
+        """UnionFind 实现不落盘任何中间文件, 本方法为满足 ClusteringPort接口而提供, 无需做任何事。
         """
         return None

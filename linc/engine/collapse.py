@@ -1,6 +1,6 @@
 """折叠式家族聚类(family_mode=collapsed)的折叠映射计算。
 
-设计依据: docs/LINC_折叠式家族聚类设计方案.md(Q1~Q4 已由用户确认)。
+设计依据: docs/LINC_折叠式家族聚类设计方案.md(Q1~Q4)。
 
 折叠对象:
     1. 全局成员: GlobalJoin 中以"仅成员"身份并入全局簇的局部代表, 且在
@@ -27,6 +27,16 @@ def compute_collapse_map(
     cutoff_ii: float,
     cutoff_c: float,
 ) -> Dict[str, str]:
+    """计算折叠映射 `{被折叠基因: 锚点全局代表}`, 不修改任何输入对象。
+
+    join_result: GlobalJoinStage 的结果, 提供现役全局簇和稀疏边。
+    intra_results: 各基因组的局部结果, 用于局部成员的折叠。
+    cutoff_ii / cutoff_c: 高置信依附阈值, 与 GlobalJoinStage 的高置信判据同口径。
+
+    规则见模块 docstring: 全局成员依附 identity 最高的同簇全局代表(并列取 gene_id
+    字典序最小); 局部成员仅在其局部簇全部代表都已折叠时, 随最相似的局部代表折叠。
+    返回值的锚点必是未被折叠的全局代表, 因此不存在依附链。
+    """
     gene_to_active_cluster: Dict[str, str] = {}
     global_reps = set()
     members_only = set()
@@ -63,9 +73,8 @@ def compute_collapse_map(
             if not reps or any(r not in collapse_map for r in reps):
                 continue
             if pair_identity is None:
-                # 代码深度检查问题9(2026-11-29 与用户确认): 与 Stage 2/SSN 共用
-                # 最佳 hit 规则; identity 相同时由 coverage/bitscore/字典序打破平局,
-                # 这里只取其 identity。
+                # 与 Stage 2/SSN 共用最佳 hit 规则; identity 相同时由 coverage/bitscore/字典序打破平局, 这里只取其
+                # identity。
                 pair_identity = {
                     key: hit.identity
                     for key, hit in best_hit_by_pair(intra.pairwise_hits).items()

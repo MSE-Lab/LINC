@@ -8,7 +8,6 @@ import json
 import os
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from ..core.entities import SSNEdge
 from .analysis import ReportData
 from .loader import LoadedState
 

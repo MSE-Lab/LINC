@@ -1,6 +1,6 @@
 """FamilyRefineStage: MCL 亚家族细分阶段(对应 v1 Step6)。
 
-设计依据: docs/归档/STEP6_MCL亚家族细分.md + 2026-10-02 与用户确认的方案:
+设计依据: docs/归档/STEP6_MCL亚家族细分.md + 的方案:
     1. 输入是 SSNBuilderStage 产出的 `CompleteSSN`(无论
        `edge_completion_mode` 是什么都要经过该阶段, 即使 `none` 模式下
        `CompleteSSN` 里也只有代表-代表边, 仍然是合法的、本阶段的输入)。
@@ -9,29 +9,19 @@
        延续"存储原始值、按需计算权重"的既有设计), 按连通分量拆分
        (一个连通分量 = 一个"超家族", 对应 `OrthologFamily.component_id`)。
     3. 对每个连通分量分别调用外部 `mcl` 命令做细分(而不是整图一次性调用):
-       - 连通分量基因数 < `mcl_min_component_size`(默认 5, 2026-11-25 与用户
-         确认, CLI `--mcl-min-component-size`): 不调用 mcl, 整个分量直接作为
-         一个家族输出(含 size=1 的孤立节点: 无边输入对 mcl 没有意义,
-         与用户确认)。计数口径为"代表基因数"(2026-11-29 与用户确认):
-         collapsed 模式下被折叠基因已从图中去除、不计入 size, 最终随锚点
-         所在家族输出。
+       - 连通分量基因数 < `mcl_min_component_size`(默认 5, CLI `--mcl-min-component-size`): 不调用 mcl,
+         整个分量直接作为一个家族输出(含 size=1 的孤立节点: 无边输入对 mcl 没有意义)。计数口径为"代表基因数": collapsed 模式下被折叠基因已从图中去除、不计入
+         size, 最终随锚点所在家族输出。
        - 其余连通分量(size >= `mcl_min_component_size`): 调用
          `ClusteringPort.cluster(subgraph, inflation=...)`
          (生产环境传入 `MCLClustering`), 得到的每个子簇生成一个
          `OrthologFamily`。
-       - 注意(2026-10-02 修复): 图的节点不能只靠 `CompleteSSN.edges` 隐式
-         添加 —— 若某基因在局部簇内是孤儿(无其他成员)且全局比对中也没有
-         找到任何可连的代表, 它在 edges 里完全不出现, 若不显式补充节点,
-         会被 `nx.connected_components()` 彻底忽略、从最终结果中静默消失
-         (而不是被当作一个合法的 size=1 独立家族保留)。`run()` 因此新增
-         `all_gene_ids` 参数, 用于在构建图后把全部基因显式 `add_node()`
-         补齐。
-    4. `edge_density` 按标准图密度公式计算(对每个家族的诱导子图):
-       `2 * E / (N * (N-1))`, N<=1 时为 0.0(与用户确认, 2026-10-02)。
-    5. `family_id` 采用 OrthoFinder 风格编号 `OG0000000`(与用户确认),
-       按 `(component_id, 成员排序)` 排序后依次分配, 以保证跨运行确定性
-       (mcl/连通分量遍历顺序本身不保证跨运行一致, 排序后消除该非确定性,
-       延续项目一贯的"结果排序以消除非确定性来源"原则)。
+       - 注意: 图的节点不能只靠 `CompleteSSN.edges` 隐式添加 —— 若某基因在局部簇内是孤儿(无其他成员)且全局比对中也没有找到任何可连的代表, 它在 edges
+         里完全不出现, 若不显式补充节点, 会被 `nx.connected_components()` 彻底忽略、从最终结果中静默消失(而不是被当作一个合法的 size=1
+         独立家族保留)。`run()` 因此新增 `all_gene_ids` 参数, 用于在构建图后把全部基因显式 `add_node()`补齐。
+    4. `edge_density` 按标准图密度公式计算(对每个家族的诱导子图): `2 * E / (N * (N-1))`, N<=1 时为 0.0。
+    5. `family_id` 采用 OrthoFinder 风格编号 `OG0000000`, 按 `(component_id, 成员排序)` 排序后依次分配,
+       以保证跨运行确定性(mcl/连通分量遍历顺序本身不保证跨运行一致, 排序后消除该非确定性, 延续项目一贯的"结果排序以消除非确定性来源"原则)。
 """
 import logging
 from typing import Dict, Iterable, List, Optional
@@ -57,19 +47,25 @@ class FamilyRefineStage:
         threads: int = 0,
         mcl_min_component_size: int = 5,
     ) -> None:
+        """
+        clustering: 聚类后端(`ClusteringPort`), 生产环境为 `MCLClustering`。
+        inflation: MCL 的 inflation 参数。
+        edge_weight_mode / edge_weight_alpha: `SSNEdge.weight()` 的权重口径与参数。
+        cleanup_intermediate: 聚类结束后是否删除 mcl 落盘的中间文件(结果已转存进
+            `OrthologFamily`, 默认删除)。
+        threads: 传给 mcl 的线程数, 0 表示不显式指定。
+        mcl_min_component_size: 代表基因数小于该值的连通分量不调用 MCL, 整体输出为
+            一个家族; 大于等于该值才参与 MCL。
+        """
         self._clustering = clustering
         self._inflation = inflation
         self._edge_weight_mode = edge_weight_mode
         self._edge_weight_alpha = edge_weight_alpha
-        # 数据管理优化第3项(2026-10-03 与用户确认): mcl 落盘的中间文件
-        # (component_*/) 结果已转存进 OrthologFamily, 默认用完即删。
+        # mcl 落盘的中间文件(component_*/) 结果已转存进 OrthologFamily, 默认用完即删。
         self._cleanup_intermediate = cleanup_intermediate
-        # 工程审查问题9(2026-10-03 与用户确认): 配合"全图一次mcl调用"的
-        # 优化, 通过 mcl 原生 `-te` 参数利用多核(0 表示不显式指定, 与
-        # CLI `--threads 0` 既有语义对齐)。
+        # 配合"全图一次mcl调用"的优化, 通过 mcl 原生 `-te` 参数利用多核(0 表示不显式指定, 与 CLI `--threads 0` 既有语义对齐)。
         self._threads = threads
-        # 2026-11-25 与用户确认: 基因数 < 该值的连通分量不做 MCL 细分,
-        # 整体直接输出为一个家族; size >= 该值才调用 MCL。
+        # 基因数 < 该值的连通分量不做 MCL 细分, 整体直接输出为一个家族; size >= 该值才调用 MCL。
         self._mcl_min_component_size = mcl_min_component_size
 
     def run(
@@ -78,6 +74,21 @@ class FamilyRefineStage:
         all_gene_ids: Optional[Iterable[str]] = None,
         collapse_map: Optional[Dict[str, str]] = None,
     ) -> List[OrthologFamily]:
+        """把 `CompleteSSN` 细分为同源家族, 返回按 family_id 升序的 `OrthologFamily` 列表。
+
+        complete_ssn: 上游 SSNBuilderStage 产出的完整 SSN。
+        all_gene_ids: 全部基因 id。图的节点会据此显式补齐, 使在 edges 里完全不出现
+            的孤立基因也成为 size=1 的家族, 而不是静默消失; None 表示只用 edges
+            里出现的基因。
+        collapse_map: `{被折叠基因: 锚点代表}`(family_mode=collapsed)。被折叠基因先从
+            图和 all_gene_ids 里剔除, 不参与连通分量计数和 MCL, 最后并入锚点所在家族;
+            因此 `mcl_min_component_size` 统计的是代表基因数。
+
+        流程: 建图 -> 连通分量(按最小节点排序) -> 小分量直接成家族, 其余分量合并成
+        一张图只调用一次 MCL(若 mcl 返回的分区漏了节点, 漏掉的基因各自成一个家族
+        并打 warning) -> 按 (component_id, 成员) 排序后依次分配 `OG0000000` 形式的
+        family_id -> 展开被折叠基因。`edge_density` 只基于展开前的代表图计算。
+        """
         # family_mode=collapsed: collapse_map = {被折叠基因 -> 锚点代表}。
         # 被折叠基因不进入图/MCL, 聚类后按锚点所在家族展开。
         collapse_map = collapse_map or {}
@@ -100,12 +111,9 @@ class FamilyRefineStage:
             key=lambda nodes: nodes[0],
         )
 
-        # 工程审查问题9(2026-10-03 与用户确认): 把"每个连通分量一次mcl
-        # 子进程"合并为"全图一次mcl调用", 调用次数从 O(分量数) 降到 O(1)。
-        # mcl 对不连通的子图天然不会产生交叉簇(markov转移概率在分量间为0),
-        # 因此合并调用的结果与逐分量调用在数学上是等价的, 只是子进程启动
-        # 开销被摊薄, 并可通过 `-te` 利用多核(由 MCLClustering.cluster
-        # 的 threads 参数传入)。
+        # 把"每个连通分量一次mcl子进程"合并为"全图一次mcl调用", 调用次数从 O(分量数) 降到 O(1)。 mcl
+        # 对不连通的子图天然不会产生交叉簇(markov转移概率在分量间为0), 因此合并调用的结果与逐分量调用在数学上是等价的, 只是子进程启动开销被摊薄, 并可通过 `-te`
+        # 利用多核(由 MCLClustering.cluster的 threads 参数传入)。
 
         family_specs = []  # List[Tuple[component_id, member_ids: set]]
         gene_to_component_id = {}
@@ -113,10 +121,8 @@ class FamilyRefineStage:
         n_skipped_components = 0
         for component_id, component_nodes in enumerate(components, start=1):
             if len(component_nodes) < self._mcl_min_component_size:
-                # 小连通分量(含无边的孤立节点): 不调用 mcl, 整个分量直接
-                # 作为一个家族(孤立节点与用户确认于 2026-10-02, 阈值参数化
-                # 与用户确认于 2026-11-25)。这里的 size 是图中的代表基因数,
-                # collapsed 模式下不含被折叠基因(口径与用户确认于 2026-11-29)。
+                # 小连通分量(含无边的孤立节点): 不调用 mcl, 整个分量直接作为一个家族(孤立节点, 阈值参数化)。这里的 size 是图中的代表基因数, collapsed
+                # 模式下不含被折叠基因。
                 family_specs.append((component_id, set(component_nodes)))
                 n_skipped_components += 1
                 continue
@@ -144,14 +150,10 @@ class FamilyRefineStage:
                 component_id = gene_to_component_id[sample_gene]
                 family_specs.append((component_id, member_ids))
 
-            # 工程审查问题5(2026-10-03 与用户确认): 防御性校验 mcl 返回的
-            # 分区是否覆盖了全部非孤立节点。外部工具异常(退化输入、版本
-            # 差异等)可能返回不完整的分区, 若不校验, 未被任何子簇包含的
-            # 基因会在后续生成 family 时被静默丢弃, 从最终结果中彻底消失
-            # 而不报任何错误。这里采取"兜底补齐"而非直接抛异常中断整个
-            # pipeline(因为这是外部工具输出异常, 不是用户输入错误); 缺失
-            # 的基因各自作为独立家族(size=1)补回, 并打印 warning 便于
-            # 事后排查(按其原始 component_id 归属, 而非笼统归为一个分量)。
+            # 防御性校验 mcl 返回的分区是否覆盖了全部非孤立节点。外部工具异常(退化输入、版本差异等)可能返回不完整的分区, 若不校验, 未被任何子簇包含的基因会在后续生成
+            # family 时被静默丢弃, 从最终结果中彻底消失而不报任何错误。这里采取"兜底补齐"而非直接抛异常中断整个 pipeline(因为这是外部工具输出异常,
+            # 不是用户输入错误); 缺失的基因各自作为独立家族(size=1)补回, 并打印 warning 便于事后排查(按其原始 component_id 归属,
+            # 而非笼统归为一个分量)。
             covered = set().union(*sub_clusters) if sub_clusters else set()
             missing = non_trivial_nodes - covered
             if missing:
@@ -229,10 +231,8 @@ class FamilyRefineStage:
                 edge.source, edge.target,
                 weight=edge.weight(self._edge_weight_mode, self._edge_weight_alpha),
             )
-        # 显式补全全部基因节点(2026-10-02 修复): 零边的孤立基因(局部无其他
-        # 成员、全局也未找到任何可连代表)不会通过 add_edge 被加入图中,
-        # 若不补齐会在 nx.connected_components() 中彻底消失。按排序后的
-        # gene_id 依次 add_node, 保证节点插入顺序跨运行确定。
+        # 显式补全全部基因节点: 零边的孤立基因(局部无其他成员、全局也未找到任何可连代表)不会通过 add_edge 被加入图中, 若不补齐会在
+        # nx.connected_components() 中彻底消失。按排序后的 gene_id 依次 add_node, 保证节点插入顺序跨运行确定。
         if all_gene_ids is not None:
             for gene_id in sorted(all_gene_ids):
                 if gene_id not in graph:

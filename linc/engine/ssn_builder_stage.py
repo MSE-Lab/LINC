@@ -1,43 +1,28 @@
 """SSNBuilderStage: 序列相似性网络(SSN)构建阶段。
 
-对应 v1 Step4(docs/归档/STEP4_稀疏SSN构建.md)+ Step5(docs/归档/STEP5_最终补边.md)
-的合并现代化实现(2026-10-02 与用户确认: 不再保留 SparseSSN/CompleteSSN 两套
-独立产物, 合并为一个 Stage, 输出一个 CompleteSSN)。
+对应 v1 Step4(docs/归档/STEP4_稀疏SSN构建.md)+ Step5(docs/归档/STEP5_最终补边.md)的合并现代化实现(不再保留
+SparseSSN/CompleteSSN 两套独立产物, 合并为一个 Stage, 输出一个 CompleteSSN)。
 
 本阶段职责:
     1. 以 GlobalJoinStage 产出的代表-代表边(IncrementalResult.ssn_edges,
        稀疏SSN)为基础。
-    2. 按 `edge_completion_mode` 补齐簇内关系, 三档可选(与用户确认):
+    2. 按 `edge_completion_mode` 补齐簇内关系, 三档可选:
        - none: 不补边, 直接返回稀疏SSN。
        - representative_member(默认): 补"代表-成员"边, 复用 IntraGenomeStage
          已经算出的全对全比对结果(pairwise_hits), 不产生任何新比对。
-       - full: 在 representative_member 基础上, 进一步补全簇内全部基因对
-         (含成员-成员)关系; 同基因组内的成员-成员关系依然复用已有结果,
-         只有跨基因组的成员对才真正发起新比对。性能方案(2026-10-02 与用户
-         确认, 修复"逐簇调用子进程"的性能问题; 2026-10-03 与用户确认,
-         进一步修复"仍是 O(基因组对数)次子进程调用"的性能问题): 不按"簇"
-         或"基因组对"循环调用比对, 而是先遍历全部活跃簇, 按"target 基因组"
-         聚合出需要查询的基因集合(同一 target 基因组下, 来自不同 source
-         基因组的 query 基因去重合并到同一个集合里), 再对每个 target
-         基因组只调用一次 AlignerPort.search(复用 IntraGenomeStage 已
-         持久化的 genome_index 作为 target, 避免重新建库; tag=
-         f"full_to_{genome_b}", 与 intra 阶段的 tag="intra_self"/join 阶段的
-         tag="join" 区分开, 避免三类调用写入同一个 `search/` 子目录互相
-         覆盖, 2026-10-02 与用户确认), 调用次数从 O(基因组对数)进一步降到
-         O(作为target出现过的基因组数)(最坏情况下从 O(G²) 降到 O(G));
-         search 结果按"双方是否属于同一个簇"过滤(该过滤本身与 query 具体
-         来自哪个 source 基因组无关, 因此按 target 合并查询不改变结果),
-         排除同一 target 基因组下属于不同簇的无关比对结果。
-    3. 巨簇处理: 仅做信息提醒(超过 `mega_cluster_warning_threshold` 时记录
-       warning), 不做自动降级或拆分 —— 与用户确认(2026-10-02): 任何跳过
-       真实比对的"降级"或"拆分"都会让结果偏离"全对全比对"的最初设计目标,
-       产出有损/近似的 SSN, 这个决定权应交还给用户, 而不是由程序自作主张。
-    4. 纳入判据一致性(2026-10-03 与用户确认, 修复第二轮漏洞2): 本阶段补边
-       时无论是复用 `pairwise_hits`(代表-成员/成员-成员/同基因组跨局部簇)
-       还是跨基因组新发起比对的结果, 都必须统一调用
-       `passes_inclusion_cutoff(hit, cutoff_i, cutoff_c, cov_mode)` 过滤,
-       与 IntraGenomeStage/GlobalJoinStage 的判据口径保持一致, 避免混入
-       identity < cutoff_i 的弱边改变 MCL 细分阶段看到的权重分布。
+       - full: 在 representative_member 基础上, 进一步补全簇内全部基因对(含成员-成员)关系; 同基因组内的成员-成员关系依然复用已有结果,
+         只有跨基因组的成员对才真正发起新比对。性能方案(修复"逐簇调用子进程"的性能问题; 进一步修复"仍是 O(基因组对数)次子进程调用"的性能问题):
+         不按"簇"或"基因组对"循环调用比对, 而是先遍历全部活跃簇, 按"target 基因组"聚合出需要查询的基因集合(同一 target 基因组下, 来自不同 source基因组的
+         query 基因去重合并到同一个集合里), 再对每个 target基因组只调用一次 AlignerPort.search(复用 IntraGenomeStage 已持久化的
+         genome_index 作为 target, 避免重新建库, tag= f"full_to_{genome_b}", 与 intra 阶段的
+         tag="intra_self"/join 阶段的 tag="join" 区分开, 避免三类调用写入同一个 `search/` 子目录互相覆盖), 调用次数从
+         O(基因组对数)进一步降到 O(作为target出现过的基因组数)(最坏情况下从 O(G²) 降到 O(G)); search 结果按"双方是否属于同一个簇"过滤(该过滤本身与
+         query 具体来自哪个 source 基因组无关, 因此按 target 合并查询不改变结果), 排除同一 target 基因组下属于不同簇的无关比对结果。
+    3. 巨簇处理: 仅做信息提醒(超过 `mega_cluster_warning_threshold` 时记录 warning), 不做自动降级或拆分:
+       任何跳过真实比对的"降级"或"拆分"都会让结果偏离"全对全比对"的最初设计目标, 产出有损/近似的 SSN, 这个决定权应交还给用户, 而不是由程序自作主张。
+    4. 纳入判据一致性: 本阶段补边时无论是复用 `pairwise_hits`(代表-成员/成员-成员/同基因组跨局部簇)还是跨基因组新发起比对的结果, 都必须统一调用
+       `passes_inclusion_cutoff(hit, cutoff_i, cutoff_c, cov_mode)` 过滤, 与
+       IntraGenomeStage/GlobalJoinStage 的判据口径保持一致, 避免混入 identity < cutoff_i 的弱边改变 MCL 细分阶段看到的权重分布。
 """
 import logging
 import os
@@ -81,6 +66,21 @@ class SSNBuilderStage:
         dump_raw_hits: Optional[str] = None,
         collapsed_genes: Optional[Set[str]] = None,
     ) -> None:
+        """
+        aligner: full 模式跨基因组补边时发起新比对用(`AlignerPort`)。
+        edge_completion_mode: none(只保留 join 阶段的稀疏边) / representative_member(再复用
+            intra 阶段已有的代表-成员 hit) / full(再补同簇成员-成员边与跨基因组
+            成员边, 需要发起新比对)。
+        mega_cluster_warning_threshold: 全局簇成员数超过该值时打 warning; None 表示不检查。
+        event_bus: 可选的领域事件总线。
+        cutoff_i / cutoff_c / cov_mode: 纳入判据, 与 IntraGenomeStage/GlobalJoinStage 保持一致,
+            补边产生的边也必须通过它, 避免混入弱边改变 MCL 看到的权重分布。
+        cleanup_intermediate: full 模式下搜索落盘的中间目录是否用完即删。
+        dump_raw_hits: 调试用, 非空时把 full 补边阶段 cutoff 过滤前的全部原始跨基因组
+            hit 落盘到该目录。
+        collapsed_genes: family_mode=collapsed 时的被折叠基因集合; 它们关联的边最后会被
+            丢弃, full 模式也不为它们发起跨基因组比对。
+        """
         self._aligner = aligner
         self._edge_completion_mode = edge_completion_mode
         # family_mode=collapsed: 被折叠基因不进入 MCL 图, 补边阶段直接丢弃其
@@ -88,19 +88,14 @@ class SSNBuilderStage:
         self._collapsed_genes: Set[str] = set(collapsed_genes or ())
         self._mega_cluster_warning_threshold = mega_cluster_warning_threshold
         self._event_bus = event_bus
-        # 数据管理优化第3项(2026-10-03 与用户确认): full 模式下 search()
-        # 落盘的中间文件(search_full_to_*/) 结果已转存进 CompleteSSN,
-        # 默认用完即删。
+        # full 模式下 search()落盘的中间文件(search_full_to_*/) 结果已转存进 CompleteSSN, 默认用完即删。
         self._cleanup_intermediate = cleanup_intermediate
-        # 与用户确认修复第二轮漏洞2(2026-10-03): 补边阶段复用/新发起比对产生
-        # 的边, 必须与 IntraGenomeStage/GlobalJoinStage 一样统一走
-        # passes_inclusion_cutoff() 判定, 保持 SSN 边纳入判据前后一致,
-        # 避免混入 identity < cutoff_i 的弱边改变 MCL 看到的权重分布。
+        # 修复补边阶段复用/新发起比对产生的边, 必须与 IntraGenomeStage/GlobalJoinStage 一样统一走 passes_inclusion_cutoff()
+        # 判定, 保持 SSN 边纳入判据前后一致, 避免混入 identity < cutoff_i 的弱边改变 MCL 看到的权重分布。
         self._cutoff_i = cutoff_i
         self._cutoff_c = cutoff_c
         self._cov_mode = cov_mode
-        # 调试出口(2026-10-03 与用户确认): 非空时把 full 补边阶段 cutoff 过滤
-        # 前的全部原始跨基因组 hit 落盘到该目录, 供离线 RBB 验证使用。
+        # 调试出口: 非空时把 full 补边阶段 cutoff 过滤前的全部原始跨基因组 hit 落盘到该目录, 供离线 RBB 验证使用。
         self._dump_raw_hits = dump_raw_hits
 
     def run(
@@ -109,6 +104,16 @@ class SSNBuilderStage:
         intra_results: Dict[str, GenomeIntraResult],
         incremental_result: IncrementalResult,
     ) -> CompleteSSN:
+        """以 join 阶段的稀疏边为起点, 按 `edge_completion_mode` 补边, 返回 `CompleteSSN`。
+
+        genomes: 全部基因组(full 模式用它查基因序列)。
+        intra_results: 各基因组的 `GenomeIntraResult`, 提供已保存的 `pairwise_hits` 和索引句柄。
+        incremental_result: GlobalJoinStage 的结果(稀疏边、全局簇、touching_map)。
+
+        none 模式直接返回稀疏边; representative_member 只复用已有 hit, 不产生新比对;
+        full 再对同一全局簇内跨基因组成员发起新比对。三种模式下边的去重都先到先得。
+        最后剔除被折叠基因关联的边(若有)。
+        """
         edges: Set[SSNEdge] = set(incremental_result.ssn_edges)
         logger.debug(
             "SSN build started: edge_completion_mode=%s, initial (sparse) edges=%d",
@@ -165,20 +170,15 @@ class SSNBuilderStage:
         """复用 IntraGenomeStage 已算出的 pairwise 结果, 补齐代表-成员(及
         full 模式下成员-成员)关系, 不产生任何新比对。
 
-        依据(与用户确认, 2026-10-02): IntraGenomeStage 对单个基因组内的
-        全部基因已经做过全对全比对, 同一基因组内任意两个基因之间的
-        identity/coverage/bitscore 在 intra 阶段就已经算出, 补边阶段应直接
-        复用, 而不是重新发起比对。
+        依据: IntraGenomeStage 对单个基因组内的全部基因已经做过全对全比对, 同一基因组内任意两个基因之间的 identity/coverage/bitscore 在
+        intra 阶段就已经算出, 补边阶段应直接复用, 而不是重新发起比对。
 
-        纳入判据修复(2026-10-03, 与用户确认, 第二轮漏洞2): 复用的 hit 来自
-        `pairwise_hits`, 其中包含 IntraGenomeStage 全对全比对的全部原始
-        结果(不限于通过 cutoff 的), 补边前必须同样调用
-        `passes_inclusion_cutoff()` 过滤, 否则会混入 identity < cutoff_i
-        的弱边, 与稀疏SSN(GlobalJoinStage)的判据口径不一致。
+        纳入判据修复: 复用的 hit 来自 `pairwise_hits`, 其中包含 IntraGenomeStage 全对全比对的全部原始结果(不限于通过 cutoff 的),
+        补边前必须同样调用 `passes_inclusion_cutoff()` 过滤, 否则会混入 identity < cutoff_i的弱边,
+        与稀疏SSN(GlobalJoinStage)的判据口径不一致。
         """
         for intra in intra_results.values():
-            # 代码深度检查问题9(2026-11-29 与用户确认): 每对无序基因取最佳 hit
-            # (identity -> coverage -> bitscore -> 字典序), 不再"先写为准"。
+            # 每对无序基因取最佳 hit (identity -> coverage -> bitscore -> 字典序), 不再"先写为准"。
             pair_lookup = best_hit_by_pair(intra.pairwise_hits)
 
             for local_cluster in intra.local_clusters:
@@ -232,49 +232,31 @@ class SSNBuilderStage:
         成员之间从未被比对过(IntraGenomeStage 只做单基因组内全对全比对,
         GlobalJoinStage 只比对代表)。
 
-        性能方案(2026-10-02 与用户确认, 修复"逐簇调用子进程"的性能问题;
-        2026-10-03 与用户确认, 进一步修复"仍是 O(基因组对数)次子进程调用"
-        的性能问题): 不按"簇"或"基因组对"循环发起比对调用, 而是先遍历全部
-        活跃簇, 按"target 基因组"聚合出需要查询的基因集合(同一 target 基因组
-        下, 来自不同 source 基因组的 query 基因去重合并到同一个集合里),
-        再对每个 target 基因组只调用一次 `search`(复用 IntraGenomeStage 已
-        持久化的 `genome_index` 作为 target, 不重新建库), 调用次数从
-        O(基因组对数)进一步降到 O(作为target出现过的基因组数)(最坏情况下
-        从 O(G²) 降到 O(G)); search 返回的结果可能包含"同一 target 基因组
-        下但分属不同簇"的无关基因对, 需按 `gene_id -> cluster_id` 映射过滤,
-        只保留双方属于同一个簇的结果(该过滤本身与 query 具体来自哪个
+        性能方案(修复"逐簇调用子进程"的性能问题; 进一步修复"仍是 O(基因组对数)次子进程调用"的性能问题): 不按"簇"或"基因组对"循环发起比对调用, 而是先遍历全部活跃簇,
+        按"target 基因组"聚合出需要查询的基因集合(同一 target 基因组下, 来自不同 source 基因组的 query 基因去重合并到同一个集合里), 再对每个 target
+        基因组只调用一次 `search`(复用 IntraGenomeStage 已持久化的 `genome_index` 作为 target, 不重新建库), 调用次数从
+        O(基因组对数)进一步降到 O(作为target出现过的基因组数)(最坏情况下从 O(G²) 降到 O(G)); search 返回的结果可能包含"同一 target
+        基因组下但分属不同簇"的无关基因对, 需按 `gene_id -> cluster_id` 映射过滤, 只保留双方属于同一个簇的结果(该过滤本身与 query 具体来自哪个
         source 基因组无关, 因此按 target 合并查询不会改变最终结果)。
 
-        补边缺口修复(2026-10-03, 与用户确认, 第二轮漏洞1): 同一基因组、
-        不同局部簇、但被全局合并进同一个全局簇的基因对, 之前既不在
-        `_add_known_intra_genome_edges()`(只覆盖同一局部簇内)的范围内,
-        也不在本方法原有逻辑(只处理 `genome_a != genome_b` 的跨基因组对,
-        且 `len(genome_ids) < 2` 时整体跳过)的范围内, 导致这部分边永久
-        缺失。修复方式: 同基因组内任意两个基因在 IntraGenomeStage 阶段
-        已经做过全对全比对(结果都在 `pairwise_hits` 里), 这里只需按
-        `gene_id -> local_cluster_id` 映射识别出"跨局部簇"的基因对,
-        直接查表补边, 不发起任何新比对, 不引入额外子进程调用。
+        补边缺口修复: 同一基因组、不同局部簇、但被全局合并进同一个全局簇的基因对, 之前既不在 `_add_known_intra_genome_edges()`(只覆盖同一局部簇内)
+        的范围内, 也不在本方法原有逻辑(只处理 `genome_a != genome_b` 的跨基因组对, 且 `len(genome_ids) < 2` 时整体跳过)的范围内,
+        导致这部分边永久缺失。修复方式: 同基因组内任意两个基因在 IntraGenomeStage 阶段已经做过全对全比对(结果都在 `pairwise_hits` 里), 这里只需按
+        `gene_id -> local_cluster_id` 映射识别出"跨局部簇"的基因对, 直接查表补边, 不发起任何新比对, 不引入额外子进程调用。
 
-        bitscore 方向约定(第二轮漏洞7, 2026-10-03 与用户确认, 文档澄清、
-        不改动逻辑): 下方"第二遍"对跨基因组基因对发起新比对时, 只按
-        genome_id 字典序固定一个方向(genome_a < genome_b 时以 genome_a
-        的基因作 query、genome_b 的基因作 subject), 不会反向再比对一次。
-        因此产生的 SSNEdge.source/target(及其 bitscore/source_length/
-        target_length)的 query/subject 身份由"谁的 genome_id 字典序更小"
-        决定, 是人为约定而非语义上的"真实"方向; 详见 `SSNEdge` 类 docstring
-        中的说明。
+        bitscore 方向约定(文档澄清, 不改动逻辑): 下方"第二遍"对跨基因组基因对发起新比对时, 只按 genome_id 字典序固定一个方向(genome_a <
+        genome_b 时以 genome_a的基因作 query、genome_b 的基因作 subject), 不会反向再比对一次。因此产生的
+        SSNEdge.source/target(及其 bitscore/source_length/ target_length)的 query/subject 身份由"谁的
+        genome_id 字典序更小"决定, 是人为约定而非语义上的"真实"方向; 详见 `SSNEdge` 类 docstring中的说明。
         """
         global_lib = incremental_result.global_lib
         gene_cluster_map: Dict[str, str] = {}
 
-        # cluster_id -> Cluster 的本地索引(2026-10-04 修复: 不直接用
-        # global_lib.get_cluster(), 因为其内部 _cluster_index 只在
-        # add_new_cluster/merge_clusters 等"写路径"里维护; 若调用方/测试
-        # 直接用 GlobalRepresentativeLibrary(clusters=[...]) 构造(未经
-        # 写路径), _cluster_index 会是空的, get_cluster 恒返回 None。
-        # 这里直接从 global_lib.clusters 现算一份, 保证无论 global_lib
-        # 如何构造都能正确查到簇, 下面的 touching_map 扩搜索范围逻辑复用
-        # 此索引。)
+        # cluster_id -> Cluster 的本地索引(修复: 不直接用 global_lib.get_cluster(), 因为其内部 _cluster_index 只在
+        # add_new_cluster/merge_clusters 等"写路径"里维护; 若调用方/测试直接用
+        # GlobalRepresentativeLibrary(clusters=[...]) 构造(未经写路径), _cluster_index 会是空的, get_cluster
+        # 恒返回 None。这里直接从 global_lib.clusters 现算一份, 保证无论 global_lib如何构造都能正确查到簇, 下面的 touching_map
+        # 扩搜索范围逻辑复用此索引。)
         cluster_by_id: Dict[str, Cluster] = {c.cluster_id: c for c in global_lib.clusters}
 
         # gene_id -> 所属局部簇 id(用于识别"同基因组, 跨局部簇"的基因对;
@@ -301,11 +283,9 @@ class SSNBuilderStage:
             pair_lookup_cache[genome_id] = lookup
             return lookup
 
-        # 第一遍: 仅做簇内基因组分布统计(不涉及任何比对调用), 用于①巨簇
-        # warning 提醒 ②按"target 基因组"聚合出去重后的 query 基因集合
-        # (2026-10-03 与用户确认, 从"按基因组对"改为"按 target 基因组"聚合,
-        # 把调用次数从 O(基因组对数) 降到 O(作为target出现过的基因组数))
-        # ③顺带补齐"同基因组跨局部簇"的边(直接查表, 不算新比对)。
+        # 第一遍: 仅做簇内基因组分布统计(不涉及任何比对调用), 用于①巨簇 warning 提醒 ②按"target 基因组"聚合出去重后的 query
+        # 基因集合(从"按基因组对"改为"按 target 基因组"聚合, 把调用次数从 O(基因组对数) 降到
+        # O(作为target出现过的基因组数))③顺带补齐"同基因组跨局部簇"的边(直接查表, 不算新比对)。
         query_genes_by_target_genome: Dict[str, Set[str]] = {}
         for cluster in global_lib.clusters:
             if not cluster.active:
@@ -372,24 +352,17 @@ class SSNBuilderStage:
 
             for i, genome_a in enumerate(genome_ids):
                 for genome_b in genome_ids[i + 1:]:
-                    # 聚合键只用 target 基因组(genome_b), 不再按
-                    # (genome_a, genome_b) 对分组: 多个不同的 genome_a 若
-                    # 都需要查询同一个 genome_b, 它们的 query 基因会被合并
-                    # 到同一个集合里, 只触发一次 search(2026-10-03 与用户
-                    # 确认)。
+                    # 聚合键只用 target 基因组(genome_b), 不再按(genome_a, genome_b) 对分组: 多个不同的 genome_a
+                    # 若都需要查询同一个 genome_b, 它们的 query 基因会被合并到同一个集合里, 只触发一次 search。
                     query_genes_by_target_genome.setdefault(genome_b, set()).update(
                         members_by_genome[genome_a]
                     )
 
-        # 【新增, 2026-10-04 接触判据/纳入判据解耦设计方案】扩搜索范围:
-        # 上面的循环只覆盖"簇内已有成员"的基因组对, 但一个簇若只是对某个
-        # 基因组有"evalue达标但纳入判据不达标"的弱命中(接触了该基因组,
-        # 却从未真正合并进去), 该基因组此前永远不会被纳入 query 范围,
-        # 导致"该簇其它基因组的成员其实可能比代表更强、本可成边"的情况
-        # 被永久漏掉。这里按 GlobalJoinStage 记录的 touching_map(接触判据,
-        # 与纳入判据/合并解耦)补充这部分 target 基因组的 query 基因,
-        # query_genes_by_target_genome 是 Set, 与上面已有的成员重复添加
-        # 会自动去重, 不影响已覆盖的部分。
+        # 【新增, 接触判据/纳入判据解耦设计方案】扩搜索范围: 上面的循环只覆盖"簇内已有成员"的基因组对,
+        # 但一个簇若只是对某个基因组有"evalue达标但纳入判据不达标"的弱命中(接触了该基因组, 却从未真正合并进去), 该基因组此前永远不会被纳入 query 范围,
+        # 导致"该簇其它基因组的成员其实可能比代表更强、本可成边"的情况被永久漏掉。这里按 GlobalJoinStage 记录的 touching_map(接触判据,
+        # 与纳入判据/合并解耦)补充这部分 target 基因组的 query 基因, query_genes_by_target_genome 是 Set,
+        # 与上面已有的成员重复添加会自动去重, 不影响已覆盖的部分。
         touching_map = incremental_result.touching_map or {}
         for genome_b, cluster_ids in touching_map.items():
             for cluster_id in cluster_ids:
@@ -433,13 +406,9 @@ class SSNBuilderStage:
             self._dump_hits(hits, "full")
 
             for hit in hits:
-                # 【改动, 2026-10-04 接触判据/纳入判据解耦设计方案】去掉
-                # "同簇过滤": 此前这里要求 query/subject 双方属于同一个簇
-                # 才加边, 但接触放宽后, "接触了 genome_b 但没并入 genome_b"
-                # 的簇, 其成员命中 genome_b 的基因必然在别的簇(否则早被
-                # 合并进同一簇了), 同簇过滤会把这部分真边全部拒绝掉,
-                # 与本次改动的目的相悖。保留纳入判据(identity+coverage)
-                # 作为唯一兜底, 防止混入弱边。
+                # 【改动, 接触判据/纳入判据解耦设计方案】去掉"同簇过滤": 此前这里要求 query/subject 双方属于同一个簇才加边, 但接触放宽后, "接触了
+                # genome_b 但没并入 genome_b"的簇, 其成员命中 genome_b 的基因必然在别的簇(否则早被合并进同一簇了),
+                # 同簇过滤会把这部分真边全部拒绝掉, 与本次改动的目的相悖。保留纳入判据(identity+coverage)作为唯一兜底, 防止混入弱边。
                 if not passes_inclusion_cutoff(
                     hit, self._cutoff_i, self._cutoff_c, self._cov_mode
                 ):

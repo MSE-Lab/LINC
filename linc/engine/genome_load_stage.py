@@ -12,15 +12,11 @@
     3. 若多个文件解析出相同的 genome_id(文件名 stem 相同, 如 foo.fa 与
        foo.faa), 则视为无法自行消歧的歧义, 直接抛出 GenomeIdConflictError
        中断整个流程, 要求用户手动解决目录中的文件冲突后重新运行。
-    4. 序列 ID(header 第一个空白前的 token)必须在基因组内、跨基因组(含 --append
-       时与历史基因组)全局唯一, 且不允许空 header; 否则抛出
-       DuplicateSequenceIdError 中断整个流程(2026-11-26 与用户确认, 取代原先
-       基因组内重复仅 warning + 回填时加 #序号 消歧的做法)。
-    5. 序列内容规范化与校验(代码深度检查问题17, 2026-11-29 与用户确认主方案):
-       无损规范化(转大写、去序列行内部空白、去末尾一个 '*'), 并汇总 warning;
-       规范化后仍含字母表(20 种标准氨基酸 + BZJXUO)之外的字符(含序列中间的 '*')
-       则抛出 InvalidSequenceError 中断; 某基因组超过 90% 的序列只由 ACGTUN 组成时
-       仅 warning "疑似核酸序列"; 非 UTF-8 文件按单文件失败处理(标记 FAILED)。
+    4. 序列 ID(header 第一个空白前的 token)必须在基因组内、跨基因组(含 --append时与历史基因组)全局唯一, 且不允许空 header; 否则抛出
+       DuplicateSequenceIdError 中断整个流程(取代原先基因组内重复仅 warning + 回填时加 #序号 消歧的做法)。
+    5. 序列内容规范化与校验: 无损规范化(转大写、去序列行内部空白、去末尾一个 '*'), 并汇总 warning; 规范化后仍含字母表(20 种标准氨基酸 +
+       BZJXUO)之外的字符(含序列中间的 '*')则抛出 InvalidSequenceError 中断; 某基因组超过 90% 的序列只由 ACGTUN 组成时仅 warning
+       "疑似核酸序列"; 非 UTF-8 文件按单文件失败处理(标记 FAILED)。
 
 不引入 biopython 等第三方依赖,使用标准库手写一个极简 FASTA 解析器。
 """
@@ -46,10 +42,8 @@ _NUCLEOTIDE_SUSPECT_RATIO = 0.9
 class GenomeIdConflictError(ValueError):
     """多个 FASTA 文件解析出相同的 genome_id(文件名 stem 相同)。
 
-    例如同目录下存在 foo.fa 与 foo.faa: 二者会被视为"同一个基因组",
-    这通常意味着目录里混入了不该共存的文件(同一基因组的不同格式拷贝、
-    新旧版本等),程序无法自行判断该保留哪一个,因此直接中断整个流程,
-    要求用户先手动解决目录中的文件冲突后再重新运行(2026-10-02 与用户确认)。
+    例如同目录下存在 foo.fa 与 foo.faa: 二者会被视为"同一个基因组", 这通常意味着目录里混入了不该共存的文件(同一基因组的不同格式拷贝、新旧版本等),
+    程序无法自行判断该保留哪一个,因此直接中断整个流程, 要求用户先手动解决目录中的文件冲突后再重新运行。
     """
 
     def __init__(self, conflicts: Dict[str, List[str]]) -> None:
@@ -66,10 +60,8 @@ _MAX_REPORTED_ID_ISSUES = 10
 class DuplicateSequenceIdError(ValueError):
     """序列 ID(header 第一个空白前的 token)重复或为空。
 
-    LINC 要求序列 ID 在基因组内、跨基因组(含 --append 时与历史基因组)
-    全局唯一, 否则 Orthogroups.txt / gene_genome.tsv / linc pan 无法无歧义地
-    把序列 ID 对应回所属基因组。程序不自行消歧, 直接中断, 要求用户修正输入
-    (例如给 header 加上基因组前缀)后重新运行(2026-11-26 与用户确认)。
+    LINC 要求序列 ID 在基因组内、跨基因组(含 --append 时与历史基因组)全局唯一, 否则 Orthogroups.txt / gene_genome.tsv / linc pan
+    无法无歧义地把序列 ID 对应回所属基因组。程序不自行消歧, 直接中断, 要求用户修正输入(例如给 header 加上基因组前缀)后重新运行。
 
     Attributes:
         duplicates: 重复 ID -> 出现位置列表(基因组文件名; 同一基因组内重复
@@ -108,8 +100,7 @@ class DuplicateSequenceIdError(ValueError):
 class InvalidSequenceError(ValueError):
     """规范化后序列仍含字母表之外的字符(含序列中间的 '*')。
 
-    字母表为 20 种标准氨基酸加 BZJXUO。程序不自行猜测如何修复, 直接中断,
-    要求用户清洗输入后重新运行(代码深度检查问题17, 2026-11-29 与用户确认)。
+    字母表为 20 种标准氨基酸加 BZJXUO。程序不自行猜测如何修复, 直接中断, 要求用户清洗输入后重新运行。
 
     Attributes:
         issues: (基因组文件名, 序列 ID, 非法字符字符串) 列表, 按出现顺序。
@@ -132,7 +123,9 @@ class InvalidSequenceError(ValueError):
 
 
 def _normalize_sequence(sequence: str) -> Tuple[str, bool, bool, bool]:
-    """无损规范化一条序列, 返回 (规范化序列, 是否去过空白, 是否转过大写, 是否去过末尾*)。
+    """无损规范化一条序列。
+
+    返回 (规范化序列, 是否去过空白, 是否转过大写, 是否去过末尾*)。
 
     非 ASCII 序列不做大写转换(避免如 'ß'.upper() == 'SS' 把非法字符变合法),
     交给后续字母表校验拦截。
@@ -166,14 +159,11 @@ def discover_fasta_files(directory: str) -> List[str]:
 def build_input_signature(file_paths: List[str]) -> List[Tuple[str, int, float]]:
     """构造 `-i` 输入文件集合的签名, 用于 `--resume`/`-a` 的一致性校验。
 
-    签名内容为 `(basename, size, mtime)` 三元组列表(按 basename 排序),
-    而不是单纯的 basename 集合(2026-10-03, 第二轮漏洞"签名只比 basename"
-    修复)。选用 "文件大小+mtime" 而非完整内容 hash(如 MD5), 是与用户
-    权衡性能后的折中方案: `os.stat` 几乎零开销, 能拦住"同名但内容已被
-    替换"的绝大多数真实误用场景(文件大小或 mtime 通常会随内容变化而变),
-    但不保证能拦住"刻意伪造相同大小+相同mtime"的极端场景——这类场景
-    需要用户蓄意构造, 现实中概率极低, 为此引入全文件 MD5 校验的运行时
-    开销(resume/append 每次启动都要重新读一遍所有历史文件内容)并不划算。
+    签名内容为 `(basename, size, mtime)` 三元组列表(按 basename 排序), 而不是单纯的 basename 集合。
+    选用 "文件大小+mtime" 而非完整内容 hash(如 MD5), 是权衡性能后的折中方案: `os.stat` 几乎零开销,
+    能拦住"同名但内容已被替换"的绝大多数真实误用场景(文件大小或 mtime 通常会随内容变化而变),
+    但不保证能拦住"刻意伪造相同大小+相同mtime"的极端场景——这类场景需要用户蓄意构造, 现实中概率极低,
+    为此引入全文件 MD5 校验的运行时开销(resume/append 每次启动都要重新读一遍所有历史文件内容)并不划算。
     """
     signature: List[Tuple[str, int, float]] = []
     for file_path in file_paths:
@@ -188,7 +178,7 @@ def _parse_fasta(file_path: str) -> Iterator[Tuple[str, str]]:
     header 为 ">" 之后到行尾的原始文本(本阶段不保留，仅解析时使用);
     sequence 为去除换行/空白后拼接的序列字符串。
 
-    健壮性边界处理(2026-10-02, 与"不静默"原则保持一致):
+    健壮性边界处理(与"不静默"原则保持一致):
     - 若文件开头在第一个 ">" 之前出现非空序列行(无合法 header 归属),
       记录 warning 后丢弃该片段, 不计入任何基因;
     - 若某条记录的序列为空(如连续两个 ">" 行, header 之间无序列),
@@ -248,27 +238,20 @@ class GenomeLoadStage:
     ) -> Dict[str, Genome]:
         """解析一批 FASTA 文件,返回 genome_id -> Genome 映射。
 
-        genome_id 为 LINC 内部生成的短编号(如 "G00001"),与原始文件名完全
-        解耦(2026-10-03 与用户确认"方案B": 原文件名可能包含任意字符,不
-        适合直接参与 gene_id 拼接,因此改为内部顺序编号); 原始文件名
-        (去掉扩展名)保存在 `Genome.source_file_name`,仅用于展示、重名
-        检测与 --resume/--append 一致性校验。
+        genome_id 为 LINC 内部生成的短编号(如 "G00001"),与原始文件名完全解耦(原文件名可能包含任意字符, 不适合直接参与 gene_id 拼接,
+        因此改为内部顺序编号); 原始文件名(去掉扩展名)保存在 `Genome.source_file_name`,仅用于展示、重名检测与 --resume/--append 一致性校验。
 
         gene_id 格式为 "{genome_id}|{local_id}",local_id 为基因在文件中的
         序号(从 1 开始); 原始 FASTA header 保存在 `Gene.original_header`,
         用于最终结果回填为用户可读的原始 ID。
 
-        全部基因组解析完成后, 校验 original_header 在基因组内、跨基因组
-        (含 `existing_genomes` 中的历史基因组)均唯一且非空, 否则抛出
-        DuplicateSequenceIdError(2026-11-26 与用户确认)。
+        全部基因组解析完成后, 校验 original_header 在基因组内、跨基因组(含 `existing_genomes` 中的历史基因组)均唯一且非空, 否则抛出
+        DuplicateSequenceIdError。
 
-        `existing_genomes`(2026-10-02, 第8步 `--append` 设计; 2026-10-03
-        为配合 genome_id 短编号化改为传入完整的历史 genomes 字典): 若传入,
-        表示历史(此前已完整运行过)的 genome_id -> Genome 映射。本次用于:
-        ①按历史 `source_file_name` 检测新文件是否与历史重名(无法自行消歧
-        的歧义, 直接中断,与本次新文件之间互相重名的处理方式一致);
-        ②新 genome_id 的编号从历史最大编号之后接续分配, 保证不与历史
-        genome_id 冲突、且历史已分配的 genome_id 保持不变。
+        `existing_genomes`(`--append` 设计, 为配合 genome_id 短编号化改为传入完整的历史 genomes 字典): 若传入,
+        表示历史(此前已完整运行过)的 genome_id -> Genome 映射。本次用于: ①按历史 `source_file_name` 检测新文件是否与历史重名(无法自行消歧的歧义,
+        直接中断,与本次新文件之间互相重名的处理方式一致); ②新 genome_id 的编号从历史最大编号之后接续分配, 保证不与历史 genome_id 冲突、且历史已分配的
+        genome_id 保持不变。
         """
         existing_genomes = existing_genomes or {}
         existing_source_file_names = {
@@ -288,7 +271,10 @@ class GenomeLoadStage:
             )
             result[genome_id] = genome
         if invalid_issues:
-            logger.error("Sequence content check failed: %d sequence(s) contain invalid characters; aborting", len(invalid_issues))
+            logger.error(
+                "Sequence content check failed: %d sequence(s) contain invalid characters; aborting",
+                len(invalid_issues),
+            )
             raise InvalidSequenceError(invalid_issues)
         self._check_sequence_id_uniqueness(result, existing_genomes)
         self._log_summary(result)
@@ -441,9 +427,7 @@ class GenomeLoadStage:
                 if residues <= _NUCLEOTIDE_CHARS:
                     n_nucleotide_like += 1
                 gene_id = f"{genome_id}|{local_id}"
-                # original_header 取 header 第一个空白前的 token, 与 OrthoFinder
-                # 习惯一致(2026-10-03 与用户确认"方案B"), 用于最终结果回填为
-                # 用户可读的原始序列 ID。
+                # original_header 取 header 第一个空白前的 token, 与 OrthoFinder习惯一致, 用于最终结果回填为用户可读的原始序列 ID。
                 original_header = header.split()[0] if header else None
                 genes.append(
                     Gene(
@@ -455,8 +439,7 @@ class GenomeLoadStage:
                     )
                 )
         except (OSError, UnicodeDecodeError):
-            # UnicodeDecodeError 不是 OSError 子类: 非 UTF-8 文件按单文件失败处理,
-            # 不用 errors="replace" 以免静默改写序列 ID(问题17, 2026-11-29 与用户确认)。
+            # UnicodeDecodeError 不是 OSError 子类: 非 UTF-8 文件按单文件失败处理, 不用 errors="replace" 以免静默改写序列 ID。
             logger.warning(
                 "Failed to read genome file (including non-UTF-8 encoding); marked FAILED: genome_id=%s file_path=%s",
                 genome_id, file_path, exc_info=True,
@@ -490,8 +473,8 @@ class GenomeLoadStage:
             )
         if n_nucleotide_like / len(genes) > _NUCLEOTIDE_SUSPECT_RATIO:
             logger.warning(
-                "Suspected nucleotide sequences (%d/%d sequences consist only of ACGTUN; LINC needs protein sequences): "
-                "genome_id=%s file_path=%s",
+                "Suspected nucleotide sequences (%d/%d sequences consist only of ACGTUN; "
+                "LINC needs protein sequences): genome_id=%s file_path=%s",
                 n_nucleotide_like, len(genes), genome_id, file_path,
             )
 

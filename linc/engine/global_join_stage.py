@@ -1,8 +1,7 @@
 """GlobalJoinStage: 增量并入全局代表库(Step3,核心阶段)。
 
-设计依据: docs/归档/STEP3_增量并入全局代表库.md(算法语义) +
-docs/LINC_技术框架设计_v2.md 第2.4节"GlobalJoinStage 性能方案"(工程实现,
-2026-10-01 与用户三轮讨论确认):
+设计依据: docs/归档/STEP3_增量并入全局代表库.md(算法语义) + docs/LINC_技术框架设计_v2.md 第2.4节"GlobalJoinStage 性能方案"(工程实现,
+三轮讨论确认):
 
 - Order-D 确定性排序: (基因总数 ↓, 局部代表数 ↓, genome_id 字典序 ↑)。
 - query/target 方向与 IntraGenomeStage 保持一致: 全局代表库整体作为 query,
@@ -60,6 +59,17 @@ class GlobalJoinStage:
         dump_raw_hits: Optional[str] = None,
         touch_evalue: Optional[float] = None,
     ) -> None:
+        """
+        aligner: 用全局代表库去搜索各基因组持久化索引的比对后端(`AlignerPort`)。
+        cutoff_i / cutoff_c / cov_mode: 纳入判据, 只有通过它的 hit 才参与合并决策。
+        cutoff_ii: 高置信阈值; identity >= cutoff_ii 且 coverage >= cutoff_c 才算高置信依附。
+        max_per_cluster: 每个全局簇最多保留的代表数。
+        event_bus: 可选的领域事件总线。
+        cleanup_intermediate: 为 True 时每次 join 搜索后删除 `search_join` 中间目录。
+        dump_raw_hits: 调试用, 非空时把 cutoff 过滤前的全部原始 hit 落盘到该目录。
+        touch_evalue: 接触判据的 evalue 上限; None 表示最宽松(所有返回的 hit 都算接触)。
+            它只用于记录 `touching_map`, 不参与合并决策。
+        """
         self._aligner = aligner
         self._cutoff_i = cutoff_i
         self._cutoff_ii = cutoff_ii
@@ -68,15 +78,12 @@ class GlobalJoinStage:
         self._max_per_cluster = max_per_cluster
         self._event_bus = event_bus
         self._cluster_counter = 0
-        # 数据管理优化第3项(2026-10-03 与用户确认): search() 落盘的中间文件
-        # (search_join/) 结果已转存进 IncrementalResult, 默认用完即删。
+        # search() 落盘的中间文件(search_join/) 结果已转存进 IncrementalResult, 默认用完即删。
         self._cleanup_intermediate = cleanup_intermediate
-        # 调试出口(2026-10-03 与用户确认): 非空时把 cutoff 过滤前的全部原始
-        # 比对 hit 落盘到该目录, 供离线 RBB 验证使用; 不改变任何算法逻辑。
+        # 调试出口: 非空时把 cutoff 过滤前的全部原始比对 hit 落盘到该目录, 供离线 RBB 验证使用; 不改变任何算法逻辑。
         self._dump_raw_hits = dump_raw_hits
-        # 新增(2026-10-04, 接触判据/纳入判据解耦设计方案): 接触判据的 evalue
-        # 阈值。None = 最宽松(所有 search 返回的 hit 都算接触)。只用于
-        # "打标记"(touching_map), 完全不参与下面的合并(纳入判据)逻辑。
+        # 新增(接触判据/纳入判据解耦设计方案): 接触判据的 evalue阈值。None = 最宽松(所有 search 返回的 hit
+        # 都算接触)。只用于"打标记"(touching_map), 完全不参与下面的合并(纳入判据)逻辑。
         self._touch_evalue = touch_evalue
         self._touching_map: Dict[str, Set[str]] = defaultdict(set)
 
@@ -90,17 +97,12 @@ class GlobalJoinStage:
         initial_touching_map: Optional[Dict[str, Set[str]]] = None,
     ) -> IncrementalResult:
         """
-        `initial_global_lib`/`initial_ssn_edges`/`initial_cluster_counter`
-        (2026-10-02, 第8步 `--append` 设计): 若传入, 本次运行将在历史全局库
-        基础上继续处理 `genomes`/`intra_results`(通常仅为新追加的基因组),
-        而不是从空库开始; 省略时保持原有行为(从空库开始, 向后兼容)。
+        `initial_global_lib`/`initial_ssn_edges`/`initial_cluster_counter` (`--append` 设计): 若传入,
+        本次运行将在历史全局库基础上继续处理 `genomes`/`intra_results`(通常仅为新追加的基因组), 而不是从空库开始; 省略时保持原有行为(从空库开始, 向后兼容)。
 
-        `initial_touching_map`(代码深度检查问题8, 2026-11-29 与用户确认):
-        历史 `IncrementalResult.touching_map`。传入时, 本次新记录的接触关系会
-        与之合并, 避免 append 丢失历史基因组的接触记录。历史条目里的簇 id
-        若已在本次或此前的合并中失效(active=False), 会在全部基因组处理完后
-        用"该旧簇的代表基因 -> 现役簇"重映射; 只重映射继承来的历史条目, 本次
-        新记录的条目保持原样(范围 A)。省略时行为与原来完全一致。
+        `initial_touching_map`: 历史 `IncrementalResult.touching_map`。传入时, 本次新记录的接触关系会与之合并, 避免 append
+        丢失历史基因组的接触记录。历史条目里的簇 id若已在本次或此前的合并中失效(active=False), 会在全部基因组处理完后用"该旧簇的代表基因 -> 现役簇"重映射;
+        只重映射继承来的历史条目, 本次新记录的条目保持原样(范围 A)。省略时行为与原来完全一致。
         """
         order = self._order_d_sort(intra_results)
         logger.debug("Order-D processing order: %s", order)
@@ -234,14 +236,20 @@ class GlobalJoinStage:
         global_lib: GlobalRepresentativeLibrary,
         ssn_edges: set,
     ) -> None:
+        """把一个基因组的局部代表并入全局代表库(原地修改 global_lib 和 ssn_edges)。
+
+        基因组级快照: 把处理该基因组之前的全局库整体作为 query, 对该基因组的持久化
+        索引做一次搜索; 该基因组内所有局部代表(按 id 升序)的决策都基于同一份快照结果。
+        双重判据: 接触判据(`touch_evalue`)只把被接触的簇记入 `touching_map`, 不影响合并;
+        纳入判据通过的 hit 才按 subject(本基因组局部代表)分组交给 `_decide_and_apply`。
+        没有局部代表时直接返回。
+        """
         if not intra.local_representatives:
             return
 
         genes_by_id: Dict[str, Gene] = {g.gene_id: g for g in genome.genes}
 
-        # 基因组级批处理快照(与用户确认,2026-10-01):全局库整体作为 query,
-        # 对该基因组持久化索引做一次比对, 该基因组内所有局部代表的决策都基于
-        # 同一份快照结果(处理这个基因组之前的全局库状态)。
+        # 基因组级批处理快照:全局库整体作为 query, 对该基因组持久化索引做一次比对, 该基因组内所有局部代表的决策都基于同一份快照结果(处理这个基因组之前的全局库状态)。
         query_genes = global_lib.representative_genes()
         if query_genes and intra.genome_index is not None:
             hits = self._aligner.search(query_genes, intra.genome_index, tag="join")
@@ -252,11 +260,9 @@ class GlobalJoinStage:
 
         self._dump_hits(hits, "join")
 
-        # 【新增, 2026-10-04 接触判据/纳入判据解耦设计方案】接触判据:
-        # 只打标记, 不参与 merge。默认(touch_evalue=None)所有返回 hit 都算接触。
-        # 方向说明: 本次 search 的 query=全局代表、subject=本基因组基因,
-        # 故 hit.query_id 是全局代表 -> gene_to_cluster[hit.query_id] 是该簇;
-        # 语义是"该簇接触了本基因组"。
+        # 【新增, 接触判据/纳入判据解耦设计方案】接触判据: 只打标记, 不参与 merge。默认(touch_evalue=None)所有返回 hit 都算接触。方向说明: 本次
+        # search 的 query=全局代表、subject=本基因组基因, 故 hit.query_id 是全局代表 -> gene_to_cluster[hit.query_id]
+        # 是该簇; 语义是"该簇接触了本基因组"。
         for hit in hits:
             if self._touch_evalue is not None and hit.evalue > self._touch_evalue:
                 continue
@@ -305,9 +311,8 @@ class GlobalJoinStage:
                     identity=hit.identity,
                     coverage=hit.coverage,
                     bitscore=hit.bitscore,
-                    # source=rep_gene.gene_id 对应 hit.subject_id(本基因组局部代表
-                    # 是 search 调用的 subject 方), target=hit.query_id 对应
-                    # 全局库代表(query 方), 为未来 MCL 权重归一化预留(2026-10-02 与用户确认)。
+                    # source=rep_gene.gene_id 对应 hit.subject_id(本基因组局部代表是 search 调用的 subject 方),
+                    # target=hit.query_id 对应全局库代表(query 方), 为未来 MCL 权重归一化预留。
                     source_length=hit.subject_length,
                     target_length=hit.query_length,
                 )
@@ -328,16 +333,12 @@ class GlobalJoinStage:
         if len(hit_by_cluster) == 1:
             # 路径②: 单簇命中
             (cluster_id, best_hit), = hit_by_cluster.items()
-            # 第二轮漏洞3修复(2026-10-03, 与用户确认): 高置信判定此前
-            # 只看 identity, 改为 identity >= cutoff_ii 且 coverage >= cutoff_c
-            # 的双条件判定, 避免 identity 高但 coverage 很低的碎片匹配被
-            # 误判为高置信。注意此处的 hit.coverage 是 AlignmentResult 的
-            # bidirectional property(min(query_cover, subject_cover)), 与
-            # passes_inclusion_cutoff() 中按 self._cov_mode 计算的 coverage
-            # 可能不同(当 cov_mode=1/2 时): 这是有意为之, 高置信判定采用
-            # 更保守的双向 coverage, 避免在 cov_mode=1/2 下仅因单向 coverage
-            # 达标就把一个实际上只单向覆盖的碎片匹配误判为高置信
-            # (并缓和默认 cutoff_c 由 0.0 改为 0.5 后的影响)。
+            # 高置信判定此前只看 identity, 改为 identity >= cutoff_ii 且 coverage >= cutoff_c的双条件判定, 避免 identity
+            # 高但 coverage 很低的碎片匹配被误判为高置信。注意此处的 hit.coverage 是 AlignmentResult 的 bidirectional
+            # property(min(query_cover, subject_cover)), 与 passes_inclusion_cutoff() 中按
+            # self._cov_mode 计算的 coverage可能不同(当 cov_mode=1/2 时): 这是有意为之, 高置信判定采用更保守的双向 coverage, 避免在
+            # cov_mode=1/2 下仅因单向 coverage达标就把一个实际上只单向覆盖的碎片匹配误判为高置信(并缓和默认 cutoff_c 由 0.0 改为 0.5
+            # 后的影响)。
             if best_hit.identity >= self._cutoff_ii and best_hit.coverage >= self._cutoff_c:
                 global_lib.add_member_only(cluster_id, rep_gene)
             else:
@@ -356,9 +357,8 @@ class GlobalJoinStage:
 
         # 路径③: 跨簇命中(>=2 簇)
         cluster_ids = list(hit_by_cluster.keys())
-        # 同上, 第二轮漏洞3修复(2026-10-03, 与用户确认): 路径③的高置信
-        # 判定同样改为 identity >= cutoff_ii 且双向 coverage >= cutoff_c
-        # 的双条件(hit.coverage 含义同上, 不随 cov_mode 变化)。
+        # 同上, 路径③的高置信判定同样改为 identity >= cutoff_ii 且双向 coverage >= cutoff_c的双条件(hit.coverage 含义同上, 不随
+        # cov_mode 变化)。
         any_cutoff_ii = any(
             hit.identity >= self._cutoff_ii and hit.coverage >= self._cutoff_c
             for hit in hit_by_cluster.values()

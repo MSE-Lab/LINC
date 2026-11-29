@@ -106,9 +106,15 @@ def _grouped_bar_chart(title: str, labels: List[str],
     # 图例
     ly = height - mb + 40
     body.append(f'  <rect x="{ml:.0f}" y="{ly - 12:.0f}" width="14" height="14" fill="#4c78a8"/>')
-    body.append(f'  <text x="{ml + 20:.0f}" y="{ly:.0f}" font-size="12" font-family="sans-serif">{_esc(label_a)}</text>')
+    body.append(
+        f'  <text x="{ml + 20:.0f}" y="{ly:.0f}" font-size="12" '
+        f'font-family="sans-serif">{_esc(label_a)}</text>'
+    )
     body.append(f'  <rect x="{ml + 140:.0f}" y="{ly - 12:.0f}" width="14" height="14" fill="#f58518"/>')
-    body.append(f'  <text x="{ml + 160:.0f}" y="{ly:.0f}" font-size="12" font-family="sans-serif">{_esc(label_b)}</text>')
+    body.append(
+        f'  <text x="{ml + 160:.0f}" y="{ly:.0f}" font-size="12" '
+        f'font-family="sans-serif">{_esc(label_b)}</text>'
+    )
     return _svg_doc(width, height, title, "\n".join(body) + "\n")
 
 

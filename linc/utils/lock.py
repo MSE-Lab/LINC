@@ -1,9 +1,7 @@
 """进程级文件锁, 防止并发对同一 `-o` 输出目录执行 LINC pipeline。
 
-工程审查问题7(2026-10-03 与用户确认): `search()` 里的 `shutil.rmtree`+重建、
-`FileRepository._save()` 的 `.tmp`+`os.replace` 均未加任何并发保护, 两个
-`linc run -o 同一目录` 同时跑会互相覆盖彼此的中间文件/state, 产生不可预期
-的损坏结果。
+`search()` 里的 `shutil.rmtree`+重建、 `FileRepository._save()` 的 `.tmp`+`os.replace` 均未加任何并发保护, 两个 `linc
+run -o 同一目录` 同时跑会互相覆盖彼此的中间文件/state, 产生不可预期的损坏结果。
 
 方案: 基于标准库 `fcntl.flock`(POSIX, macOS/Linux 均支持, 不引入第三方
 依赖如 `filelock`), 以**非阻塞方式**获取独占锁; 若已被另一进程持有,

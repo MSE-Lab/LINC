@@ -55,8 +55,7 @@ class MockAligner:
             evalue=0.0 if ratio == 1.0 else 1e-3 * (1.0 - ratio + 1e-9),
             bitscore=ratio * 100.0,
             alignment_length=alignment_length,
-            # Mock 场景下无真实比对工具可取 qlen/tlen, 直接用 Gene.length
-            # (2026-10-02 与用户确认, 为未来 MCL 权重归一化预留数据)。
+            # Mock 场景下无真实比对工具可取 qlen/tlen, 直接用 Gene.length (为未来 MCL 权重归一化预留数据)。
             query_length=query.length,
             subject_length=subject.length,
         )
@@ -80,8 +79,7 @@ class MockAligner:
         return list(genes)
 
     def index_exists(self, index: Any) -> bool:
-        """Mock 场景的"索引"只是内存中的基因列表, 不涉及真实文件, 只要该
-        handle 非空即视为"存在"(第二轮漏洞5, 2026-10-03 与用户确认)。
+        """Mock 场景的"索引"只是内存中的基因列表, 不涉及真实文件, 只要该 handle 非空即视为"存在"。
         """
         return bool(index)
 
@@ -94,13 +92,11 @@ class MockAligner:
     ) -> List[AlignmentResult]:
         """用 build_index 返回的基因列表作为 target, 对 query 做笛卡尔积比对。
 
-        tag/self_search 仅为满足 AlignerPort 接口签名而接受, Mock 实现不落盘
-        任何中间文件, 因此直接忽略(2026-10-02 与用户确认)。
+        tag/self_search 仅为满足 AlignerPort 接口签名而接受, Mock 实现不落盘任何中间文件, 因此直接忽略。
         """
         return [self._lookup_or_compute(q, s) for q in query for s in index]
 
     def cleanup_search(self, index: Any, tag: Optional[str] = None) -> None:
-        """Mock 场景 `search()` 不落盘任何中间文件, 本方法为满足 AlignerPort
-        接口而提供, 无需做任何事(2026-10-03 与用户确认)。
+        """Mock 场景 `search()` 不落盘任何中间文件, 本方法为满足 AlignerPort接口而提供, 无需做任何事。
         """
         return None
