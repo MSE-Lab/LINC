@@ -9,9 +9,9 @@ dependencies:
   - networkx>=3.0
   - typer>=0.9.0
   - pytest>=7.0
-  - mmseqs2
-  - diamond
-  - mcl
+  - mmseqs2=18.8cc5c
+  - diamond=2.2.8
+  - mcl=22.282
   - pip
   - pip:
       - -e .

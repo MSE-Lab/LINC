@@ -65,7 +65,7 @@ LINC employs a **Hexagonal Architecture (Ports & Adapters)** decoupled into 5 se
 
 ### Recommended: Conda / Mamba Environment
 
-LINC requires Python >= 3.11 and external bioconda binaries (`mmseqs2`, `diamond`, `mcl`). The fastest way to deploy on servers is via `environment.yml`:
+LINC requires Python >= 3.11 and external bioconda binaries (`mmseqs2`, `diamond`, `mcl`). The fastest way to deploy on servers is via `environment.yml`, which pins the tested external tool versions: `mmseqs2=18.8cc5c`, `diamond=2.2.8` and `mcl=22.282` (the bioconda spelling of MCL release `22-282`). Other versions are not tested, and results may differ slightly across tool versions.
 
 ```bash
 # 1. Clone repository
@@ -88,7 +88,7 @@ If you manage dependencies manually:
 
 ```bash
 # Install external tools via conda/system package manager
-conda install -c bioconda -c conda-forge mmseqs2 diamond mcl
+conda install -c bioconda -c conda-forge mmseqs2=18.8cc5c diamond=2.2.8 mcl=22.282
 
 # Install Python package
 pip install -e .
