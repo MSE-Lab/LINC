@@ -55,6 +55,8 @@ LINC employs a **Hexagonal Architecture (Ports & Adapters)** decoupled into 5 se
 └─────────────────────────┘
 ```
 
+> **Performance note on Stage 3 (`GlobalJoinStage`):** genomes are joined one at a time in Order-D order. For each genome, the *current* Global Rep Library is used as the query set and searched against that genome's own persistent alignment index (each genome index is built only once). As genomes are added, the library grows, so the per-genome search workload grows with it and the total Stage 3 runtime scales roughly with (number of genomes × size of the representative library). This is negligible for tens of genomes, but becomes noticeable for hundreds to thousands of genomes, where the library can reach hundreds of thousands of sequences. The dominant cost is the alignment search itself, not building the query database. To see whether this matters for your data, run with `--verbose` and compare the time between consecutive `Join [i/N]` log lines. If a single step is too slow and hits the per-call time limit, raise `--tool-timeout`.
+
 ---
 
 ## 📦 Installation & Deployment
