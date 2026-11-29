@@ -299,6 +299,32 @@ def test_config_roundtrip_across_instances(tmp_path):
     assert repo2.load_config() == {"cutoff_i": 0.5, "inflation": 1.5}
 
 
+def test_corrupted_run_id_raises_state_corrupted_error(tmp_path):
+    """run_id.pkl 损坏(空文件)时, _peek_run_id/_get_or_create_run_id 应抛
+    StateCorruptedError, 而不是裸的 pickle.EOFError/UnpicklingError。"""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "run_id.pkl").write_bytes(b"")  # 空文件 -> pickle 反序列化失败
+
+    repo = FileRepository(str(state_dir))
+    with pytest.raises(StateCorruptedError):
+        repo._peek_run_id()
+    with pytest.raises(StateCorruptedError):
+        repo._get_or_create_run_id()
+
+
+def test_run_id_wrong_type_raises_state_corrupted_error(tmp_path):
+    """run_id.pkl 是合法 pickle 但内容不是 str 时, 同样抛 StateCorruptedError。"""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    with open(state_dir / "run_id.pkl", "wb") as fh:
+        pickle.dump(123, fh)
+
+    repo = FileRepository(str(state_dir))
+    with pytest.raises(StateCorruptedError):
+        repo._peek_run_id()
+
+
 # ---- 多文件原子批量提交 ----
 
 def _fail_replace_when_dst_endswith(monkeypatch, suffix: str):

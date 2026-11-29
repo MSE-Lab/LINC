@@ -216,7 +216,8 @@ class IntraGenomeStage:
 
         不能只看 identity。问题16: 只遍历邻接表中实际存在的 hit, 不再枚举全部成员对; 判定结果与逐对枚举完全等价:
         - 无 hit 的成员对按 (0.0, 0.0) 计。若该默认值本身达标(cutoff_ii<=0 且
-          cutoff_c<=0), 则无 hit 的对不会使判定失败, 只需检查实际存在的 hit;
+          cutoff_c<=0), 则所有成员对(含无 hit 与全部真实 hit, 因 identity/coverage
+          恒 >= 0)都必然达标, 簇整体均质, 直接返回 True;
         - 否则每个成员都必须与簇内其余 n-1 个成员各有一条达标 hit。
         """
         n = len(members)
@@ -224,7 +225,8 @@ class IntraGenomeStage:
             return True
         member_set = set(members)
         cutoff_ii, cutoff_c = self._cutoff_ii, self._cutoff_c
-        missing_pair_passes = _NO_HIT[0] >= cutoff_ii and _NO_HIT[1] >= cutoff_c
+        if _NO_HIT[0] >= cutoff_ii and _NO_HIT[1] >= cutoff_c:
+            return True
 
         for member in members:
             passing = 0
@@ -233,9 +235,7 @@ class IntraGenomeStage:
                     continue
                 if identity >= cutoff_ii and coverage >= cutoff_c:
                     passing += 1
-                elif missing_pair_passes:
-                    return False
-            if not missing_pair_passes and passing != n - 1:
+            if passing != n - 1:
                 return False
         return True
 

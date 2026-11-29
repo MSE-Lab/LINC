@@ -119,15 +119,34 @@ class FileRepository:
     def _path(self, key: str) -> str:
         return os.path.join(self._state_dir, self._FILES[key])
 
+    def _read_run_id_file(self) -> Optional[str]:
+        """读取 run_id.pkl; 文件不存在返回 None, 损坏或类型不对抛 `StateCorruptedError`。"""
+        if not os.path.exists(self._run_id_path):
+            return None
+        try:
+            with open(self._run_id_path, "rb") as fh:
+                value = pickle.load(fh)
+        except Exception as exc:
+            raise StateCorruptedError(
+                f"run_id.pkl is corrupted and cannot be deserialized: {self._run_id_path}; "
+                f"inspect linc_work/state/ and do not simply delete it and rerun."
+            ) from exc
+        if not isinstance(value, str):
+            raise StateCorruptedError(
+                f"run_id.pkl has an unexpected type ({type(value).__name__}, expected str): "
+                f"{self._run_id_path}; inspect linc_work/state/ and do not simply delete it and rerun."
+            )
+        return value
+
     def _get_or_create_run_id(self) -> str:
         """获取本次(逻辑意义上的)运行标识。首次调用(目录下尚无 `run_id.pkl`)时生成一个新 UUID 并落盘; resume/append 场景下该文件已存在, 直接复用,
         代表与上次是"同一次逻辑运行"的延续。
         """
         if self._run_id is not None:
             return self._run_id
-        if os.path.exists(self._run_id_path):
-            with open(self._run_id_path, "rb") as fh:
-                self._run_id = pickle.load(fh)
+        existing = self._read_run_id_file()
+        if existing is not None:
+            self._run_id = existing
         else:
             self._run_id = str(uuid.uuid4())
             with open(self._run_id_path, "wb") as fh:
@@ -141,9 +160,9 @@ class FileRepository:
         """只读获取 run_id: 文件不存在返回 None, 不创建任何文件。"""
         if self._run_id is not None:
             return self._run_id
-        if os.path.exists(self._run_id_path):
-            with open(self._run_id_path, "rb") as fh:
-                self._run_id = pickle.load(fh)
+        existing = self._read_run_id_file()
+        if existing is not None:
+            self._run_id = existing
         return self._run_id
 
     def _save(self, key: str, obj) -> None:
