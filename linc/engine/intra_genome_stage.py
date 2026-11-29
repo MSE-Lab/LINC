@@ -53,7 +53,12 @@ from .hit_selection import best_hit_by_pair
 
 logger = logging.getLogger(__name__)
 
-_IdentityMap = Dict[Tuple[str, str], float]
+# 稀疏邻接表(代码深度检查问题16, 2026-11-29 与用户确认): adjacency[a][b] = (identity, coverage),
+# 每对有 hit 的无序基因只存最佳 hit, 双向各存一份; 没有 hit 的成员对不占空间。
+# 取代此前以 (a, b) 元组为键的 identity_map/coverage_map 两个大字典。
+_Adjacency = Dict[str, Dict[str, Tuple[float, float]]]
+
+_NO_HIT: Tuple[float, float] = (0.0, 0.0)
 
 
 class IntraGenomeStage:
@@ -108,8 +113,7 @@ class IntraGenomeStage:
         if self._cleanup_intermediate:
             self._aligner.cleanup_search(genome_index, tag="intra_self")
 
-        identity_map: _IdentityMap = {}
-        coverage_map: _IdentityMap = {}
+        adjacency: _Adjacency = {}
         pairwise_hits: List[AlignmentResult] = []
         graph = nx.Graph()
         graph.add_nodes_from(gene.gene_id for gene in genes)
@@ -121,16 +125,15 @@ class IntraGenomeStage:
                 graph.add_edge(hit.query_id, hit.subject_id)
 
         # 代码深度检查问题9(2026-11-29 与用户确认): 每对无序基因只取一条最佳 hit
-        # (identity -> coverage -> bitscore -> 字典序), 同一条 hit 同时填充
-        # identity_map 与 coverage_map, 不再各自"后写覆盖"。
+        # (identity -> coverage -> bitscore -> 字典序), 同一条 hit 的 identity 与
+        # coverage 一起存入邻接表, 不再各自"后写覆盖"。
         # 第二轮漏洞3修复(2026-10-03, 与用户确认): 同步记录 coverage,
         # 用于代表选取阶段的高置信判定不再只看 identity。
         # 建图(上方)仍遍历全部 hit, pairwise_hits 也保留原始全部 hit。
         for hit in best_hit_by_pair(pairwise_hits).values():
-            identity_map[(hit.query_id, hit.subject_id)] = hit.identity
-            identity_map[(hit.subject_id, hit.query_id)] = hit.identity
-            coverage_map[(hit.query_id, hit.subject_id)] = hit.coverage
-            coverage_map[(hit.subject_id, hit.query_id)] = hit.coverage
+            value = (hit.identity, hit.coverage)
+            adjacency.setdefault(hit.query_id, {})[hit.subject_id] = value
+            adjacency.setdefault(hit.subject_id, {})[hit.query_id] = value
 
         groups = self._clustering.cluster(graph)
 
@@ -146,9 +149,7 @@ class IntraGenomeStage:
                 representative_ids = list(member_ids)
                 orphan_genes.extend(representative_ids)
             else:
-                representative_ids = self._select_representatives(
-                    member_ids, identity_map, coverage_map
-                )
+                representative_ids = self._select_representatives(member_ids, adjacency)
 
             local_clusters.append(
                 LocalCluster(
@@ -193,48 +194,69 @@ class IntraGenomeStage:
         )
         return result
 
-    def _select_representatives(
-        self, member_ids, identity_map: _IdentityMap, coverage_map: _IdentityMap
-    ) -> List[str]:
+    def _select_representatives(self, member_ids, adjacency: _Adjacency) -> List[str]:
         members = sorted(member_ids)
-        # 第二轮漏洞3修复(2026-10-03, 与用户确认): 是否"整体均质"需要
-        # 簇内任意两个成员同时满足 identity >= cutoff_ii 且
-        # coverage >= cutoff_c, 而不是只看 identity。
-        all_high_confidence = True
-        for i, a in enumerate(members):
-            for b in members[i + 1:]:
-                identity = identity_map.get((a, b), 0.0)
-                coverage = coverage_map.get((a, b), 0.0)
-                if identity < self._cutoff_ii or coverage < self._cutoff_c:
-                    all_high_confidence = False
-                    break
-            if not all_high_confidence:
-                break
+        if self._is_homogeneous(members, adjacency):
+            return [self._select_central_representative(members, adjacency)]
+        return self._multi_representative_clustering(members, adjacency)
 
-        if all_high_confidence:
-            return [self._select_central_representative(members, identity_map)]
-        return self._multi_representative_clustering(members, identity_map, coverage_map)
+    def _is_homogeneous(self, members: List[str], adjacency: _Adjacency) -> bool:
+        """簇是否"整体均质": 簇内任意两个成员都同时满足
+        identity >= cutoff_ii 且 coverage >= cutoff_c。
+
+        第二轮漏洞3修复(2026-10-03, 与用户确认): 不能只看 identity。
+        问题16(2026-11-29, 与用户确认): 只遍历邻接表中实际存在的 hit, 不再枚举
+        全部成员对; 判定结果与逐对枚举完全等价:
+        - 无 hit 的成员对按 (0.0, 0.0) 计。若该默认值本身达标(cutoff_ii<=0 且
+          cutoff_c<=0), 则无 hit 的对不会使判定失败, 只需检查实际存在的 hit;
+        - 否则每个成员都必须与簇内其余 n-1 个成员各有一条达标 hit。
+        """
+        n = len(members)
+        if n < 2:
+            return True
+        member_set = set(members)
+        cutoff_ii, cutoff_c = self._cutoff_ii, self._cutoff_c
+        missing_pair_passes = _NO_HIT[0] >= cutoff_ii and _NO_HIT[1] >= cutoff_c
+
+        for member in members:
+            passing = 0
+            for other, (identity, coverage) in adjacency.get(member, {}).items():
+                if other not in member_set:
+                    continue
+                if identity >= cutoff_ii and coverage >= cutoff_c:
+                    passing += 1
+                elif missing_pair_passes:
+                    return False
+            if not missing_pair_passes and passing != n - 1:
+                return False
+        return True
 
     @staticmethod
-    def _select_central_representative(
-        members: List[str], identity_map: _IdentityMap
-    ) -> str:
-        """选取与簇内其他成员平均相似度最高的成员作为中心代表。"""
+    def _select_central_representative(members: List[str], adjacency: _Adjacency) -> str:
+        """选取与簇内其他成员平均相似度最高的成员作为中心代表。
+
+        问题16(2026-11-29, 与用户确认): 只累加邻接表中簇内实际存在的 hit。无 hit
+        的成员对原本贡献 0.0, 而 x + 0.0 == x 在浮点下精确成立, 所以只要累加顺序
+        仍是字典序, 结果与逐对枚举逐位相同, 平局时的取舍也不变。
+        """
+        member_set = set(members)
+        denominator = len(members) - 1
         best_member = members[0]
         best_avg = -1.0
         for member in members:
-            others = [m for m in members if m != member]
-            avg_identity = (
-                sum(identity_map.get((member, other), 0.0) for other in others)
-                / len(others)
-            )
+            neighbors = adjacency.get(member, {})
+            total = 0.0
+            for other in sorted(neighbors):
+                if other in member_set:
+                    total += neighbors[other][0]
+            avg_identity = total / denominator
             if avg_identity > best_avg:
                 best_avg = avg_identity
                 best_member = member
         return best_member
 
     def _multi_representative_clustering(
-        self, members: List[str], identity_map: _IdentityMap, coverage_map: _IdentityMap
+        self, members: List[str], adjacency: _Adjacency
     ) -> List[str]:
         """贪心覆盖(k-center 近似)选出多个代表。
 
@@ -246,22 +268,22 @@ class IntraGenomeStage:
            且 coverage >= Cutoff-C 的双条件)为止。
         """
         representatives = [
-            self._select_central_representative(members, identity_map)
+            self._select_central_representative(members, adjacency)
         ]
         remaining = [m for m in members if m not in representatives]
 
         while remaining and len(representatives) < self._max_per_cluster:
             def max_sim_to_reps(member: str) -> float:
-                return max(
-                    identity_map.get((member, rep), 0.0) for rep in representatives
-                )
+                neighbors = adjacency.get(member, {})
+                return max(neighbors.get(rep, _NO_HIT)[0] for rep in representatives)
 
             def is_covered(member: str) -> bool:
-                return any(
-                    identity_map.get((member, rep), 0.0) >= self._cutoff_ii
-                    and coverage_map.get((member, rep), 0.0) >= self._cutoff_c
-                    for rep in representatives
-                )
+                neighbors = adjacency.get(member, {})
+                for rep in representatives:
+                    identity, coverage = neighbors.get(rep, _NO_HIT)
+                    if identity >= self._cutoff_ii and coverage >= self._cutoff_c:
+                        return True
+                return False
 
             # 修复(2026-10-03): 不能先按 identity 贪心选出候选再单独检查该
             # 候选是否被覆盖——当多个剩余成员的 identity 并列最低时,先选中

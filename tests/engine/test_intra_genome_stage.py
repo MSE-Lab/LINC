@@ -449,3 +449,137 @@ def test_pairwise_hits_still_keep_all_raw_hits_for_asymmetric_pair():
         (a.gene_id, b.gene_id, 0.9),
         (b.gene_id, a.gene_id, 0.6),
     ]
+
+
+# ---------------------------------------------------------------------------
+# 代码深度检查问题16(2026-11-29 与用户确认): identity_map/coverage_map 换成稀疏邻接表。
+# 下面用"逐对枚举"的旧实现作参照, 验证新实现在各种稀疏/稠密/平局场景下选出的代表完全一致。
+# ---------------------------------------------------------------------------
+def _reference_representatives(members, identity_map, coverage_map, cutoff_ii, cutoff_c, max_per_cluster):
+    """旧实现(以 (a, b) 元组为键的字典 + 逐对枚举)的原样复刻, 仅用于对照。"""
+    members = sorted(members)
+
+    def central(ms):
+        best_member, best_avg = ms[0], -1.0
+        for member in ms:
+            others = [m for m in ms if m != member]
+            avg = sum(identity_map.get((member, o), 0.0) for o in others) / len(others)
+            if avg > best_avg:
+                best_avg, best_member = avg, member
+        return best_member
+
+    homogeneous = True
+    for i, a in enumerate(members):
+        for b in members[i + 1:]:
+            if (
+                identity_map.get((a, b), 0.0) < cutoff_ii
+                or coverage_map.get((a, b), 0.0) < cutoff_c
+            ):
+                homogeneous = False
+                break
+        if not homogeneous:
+            break
+    if homogeneous:
+        return [central(members)]
+
+    reps = [central(members)]
+    remaining = [m for m in members if m not in reps]
+    while remaining and len(reps) < max_per_cluster:
+        def covered(m):
+            return any(
+                identity_map.get((m, r), 0.0) >= cutoff_ii
+                and coverage_map.get((m, r), 0.0) >= cutoff_c
+                for r in reps
+            )
+
+        uncovered = [m for m in remaining if not covered(m)]
+        if not uncovered:
+            break
+        cand = min(uncovered, key=lambda m: max(identity_map.get((m, r), 0.0) for r in reps))
+        reps.append(cand)
+        remaining.remove(cand)
+    return reps
+
+
+def _random_hits(genes, rng, density):
+    hits = []
+    for i in range(len(genes)):
+        for j in range(i + 1, len(genes)):
+            if rng.random() > density:
+                continue
+            # 取粗粒度数值, 制造大量平局
+            identity = rng.choice([0.3, 0.5, 0.6, 0.8, 0.9, 1.0])
+            qc = rng.choice([0.2, 0.5, 0.9])
+            sc = rng.choice([0.2, 0.5, 0.9])
+            hits.append(_result(genes[i], genes[j], identity, query_cover=qc, subject_cover=sc))
+            if rng.random() < 0.3:  # 部分基因对再加一条反向且数值不同的 hit
+                other = rng.choice([0.4, 0.7, 0.95])
+                hits.append(_result(genes[j], genes[i], other, query_cover=sc, subject_cover=qc))
+    return hits
+
+
+def test_adjacency_selection_matches_pairwise_enumeration_reference():
+    import random
+
+    from linc.engine.hit_selection import best_hit_by_pair
+
+    genes = [_make_gene("g1", i) for i in range(1, 15)]
+    genome = Genome(genome_id="g1", file_path="g1.faa", genes=genes)
+    settings = [
+        # (cutoff_i, cutoff_ii, cutoff_c, max_per_cluster)
+        (0.3, 0.8, 0.5, 5),
+        (0.3, 0.8, 0.0, 3),
+        (0.5, 0.9, 0.5, 5),
+        (0.3, 0.0, 0.0, 5),   # 无 hit 的成员对默认值本身达标的边界情形
+        (0.3, 0.0, 0.5, 5),
+        (0.3, 0.6, 0.0, 2),
+    ]
+    checked_clusters = 0
+    for seed in range(25):
+        for density in (0.15, 0.5, 1.0):
+            rng = random.Random(seed * 100 + int(density * 10))
+            hits = _random_hits(genes, rng, density)
+            for cutoff_i, cutoff_ii, cutoff_c, max_per in settings:
+                result = _stage(
+                    _FixedHitsAligner(hits),
+                    cutoff_i=cutoff_i, cutoff_ii=cutoff_ii, cutoff_c=cutoff_c,
+                    max_per_cluster=max_per, edge_completion_mode="full",
+                ).run(genome)
+
+                identity_map, coverage_map = {}, {}
+                for hit in best_hit_by_pair(result.pairwise_hits).values():
+                    for key in ((hit.query_id, hit.subject_id), (hit.subject_id, hit.query_id)):
+                        identity_map[key] = hit.identity
+                        coverage_map[key] = hit.coverage
+
+                for cluster in result.local_clusters:
+                    if cluster.is_orphan:
+                        continue
+                    expected = _reference_representatives(
+                        cluster.member_ids, identity_map, coverage_map,
+                        cutoff_ii, cutoff_c, max_per,
+                    )
+                    assert cluster.representative_ids == expected, (
+                        seed, density, cutoff_i, cutoff_ii, cutoff_c, max_per
+                    )
+                    checked_clusters += 1
+    assert checked_clusters > 0
+
+
+def test_large_sparse_cluster_selects_representative_without_pairwise_enumeration():
+    # 300 个成员的链状簇(只有相邻成员有 hit): 稀疏簇, 边数 O(n)。
+    # 链两端的度最小, 中间成员平均 identity 最高; 并列时取字典序最小者。
+    genes = [_make_gene("g1", i) for i in range(1, 301)]
+    genome = Genome(genome_id="g1", file_path="g1.faa", genes=genes)
+    hits = [_result(genes[i], genes[i + 1], 0.9) for i in range(len(genes) - 1)]
+
+    result = _stage(
+        _FixedHitsAligner(hits), cutoff_i=0.5, cutoff_ii=0.8, cutoff_c=0.5, max_per_cluster=5,
+    ).run(genome)
+
+    assert result.n_clusters == 1
+    cluster = result.local_clusters[0]
+    assert len(cluster.member_ids) == 300
+    # 链内多数成对没有 hit => 非均质 => 多代表, 且不超过上限。
+    assert 2 <= len(cluster.representative_ids) <= 5
+    assert len(set(cluster.representative_ids)) == len(cluster.representative_ids)
