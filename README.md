@@ -59,6 +59,8 @@ LINC employs a **Hexagonal Architecture (Ports & Adapters)** decoupled into 5 se
 
 ## 📦 Installation & Deployment
 
+> **Supported platforms:** Linux and macOS. On Windows, please use WSL2 or Docker. LINC uses a process-level file lock (`fcntl.flock`, POSIX only) to protect the output directory, and the external tools (`mmseqs2`, `diamond`, `mcl`) are likewise targeted at Linux/macOS; on native Windows `import linc.utils.lock` fails with `ModuleNotFoundError`.
+
 ### Recommended: Conda / Mamba Environment
 
 LINC requires Python >= 3.11 and external bioconda binaries (`mmseqs2`, `diamond`, `mcl`). The fastest way to deploy on servers is via `environment.yml`:
