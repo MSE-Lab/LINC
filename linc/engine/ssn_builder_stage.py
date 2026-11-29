@@ -60,6 +60,7 @@ from ..core.entities import (
 )
 from ..core.events import DomainEvent, EventBus
 from ..ports.aligner_port import AlignerPort
+from .hit_selection import best_hit_by_pair
 
 logger = logging.getLogger(__name__)
 
@@ -172,9 +173,9 @@ class SSNBuilderStage:
         的弱边, 与稀疏SSN(GlobalJoinStage)的判据口径不一致。
         """
         for intra in intra_results.values():
-            pair_lookup: Dict[frozenset, AlignmentResult] = {}
-            for hit in intra.pairwise_hits:
-                pair_lookup.setdefault(frozenset((hit.query_id, hit.subject_id)), hit)
+            # 代码深度检查问题9(2026-11-29 与用户确认): 每对无序基因取最佳 hit
+            # (identity -> coverage -> bitscore -> 字典序), 不再"先写为准"。
+            pair_lookup = best_hit_by_pair(intra.pairwise_hits)
 
             for local_cluster in intra.local_clusters:
                 if local_cluster.is_orphan:
@@ -289,11 +290,10 @@ class SSNBuilderStage:
             cached = pair_lookup_cache.get(genome_id)
             if cached is not None:
                 return cached
-            lookup: Dict[frozenset, AlignmentResult] = {}
             intra = intra_results.get(genome_id)
-            if intra is not None:
-                for hit in intra.pairwise_hits:
-                    lookup.setdefault(frozenset((hit.query_id, hit.subject_id)), hit)
+            lookup: Dict[frozenset, AlignmentResult] = (
+                best_hit_by_pair(intra.pairwise_hits) if intra is not None else {}
+            )
             pair_lookup_cache[genome_id] = lookup
             return lookup
 

@@ -828,3 +828,85 @@ def test_full_mode_same_cluster_filter_removed_allows_cross_cluster_edges():
     # 同簇过滤已去掉: A|1(cluster_0) 与 B|2(cluster_1) 虽分属不同全局簇,
     # 但纳入判据达标, 应该成边。
     assert frozenset(("A|1", "B|2")) in actual_pairs
+
+
+
+def _asymmetric_intra(local_clusters, pairwise_hits, genome_id="A"):
+    return GenomeIntraResult(
+        genome_id=genome_id,
+        local_clusters=local_clusters,
+        local_representatives=[
+            r for lc in local_clusters for r in lc.representative_ids
+        ],
+        n_genes=sum(len(lc.member_ids) for lc in local_clusters),
+        n_clusters=len(local_clusters),
+        n_representatives=sum(len(lc.representative_ids) for lc in local_clusters),
+        pairwise_hits=pairwise_hits,
+    )
+
+
+def test_known_intra_edge_uses_best_hit_for_asymmetric_pair():
+    # 代码深度检查问题9(2026-11-29 与用户确认): 同一对基因 A->B 与 B->A 数值不一致
+    # 时, SSN 边取"最佳 hit"(identity 最大), 而不是 pairwise_hits 里先出现的那条;
+    # 且与 hit 在列表中的先后顺序无关。
+    weak = _hit("A|1", "A|2", identity=0.6, coverage=0.6, bitscore=60.0)
+    strong = _hit("A|2", "A|1", identity=0.9, coverage=0.9, bitscore=90.0)
+    local = LocalCluster(
+        cluster_id="A|cluster_0", member_ids={"A|1", "A|2"},
+        representative_ids=["A|1"], is_orphan=False,
+    )
+    incremental = IncrementalResult(
+        global_lib=GlobalRepresentativeLibrary(clusters=[]), ssn_edges=set(),
+    )
+
+    for hits in ([weak, strong], [strong, weak]):
+        stage = SSNBuilderStage(
+            aligner=MockAligner(), edge_completion_mode="representative_member",
+        )
+        ssn = stage.run({}, {"A": _asymmetric_intra([local], hits)}, incremental)
+
+        assert len(ssn.edges) == 1
+        edge = next(iter(ssn.edges))
+        assert {edge.source, edge.target} == {"A|1", "A|2"}
+        assert edge.identity == 0.9
+        assert edge.bitscore == 90.0
+
+
+def test_cross_local_cluster_edge_uses_best_hit_for_asymmetric_pair():
+    # 同基因组、跨局部簇的补边(full 模式, _pair_lookup_for 路径)同样取最佳 hit。
+    weak = _hit("A|1", "A|2", identity=0.6, coverage=0.6, bitscore=60.0)
+    strong = _hit("A|2", "A|1", identity=0.9, coverage=0.9, bitscore=90.0)
+    local_clusters = [
+        LocalCluster(
+            cluster_id="A|cluster_0", member_ids={"A|1"},
+            representative_ids=["A|1"], is_orphan=True,
+        ),
+        LocalCluster(
+            cluster_id="A|cluster_1", member_ids={"A|2"},
+            representative_ids=["A|2"], is_orphan=True,
+        ),
+    ]
+    genomes = {
+        "A": Genome(
+            genome_id="A", file_path="a.faa",
+            genes=[_gene("A|1", "A"), _gene("A|2", "A")],
+        ),
+    }
+    global_cluster = GlobalCluster(
+        cluster_id="c1", representative_ids={"A|1", "A|2"},
+        member_ids={"A|1", "A|2"}, active=True,
+    )
+    incremental = IncrementalResult(
+        global_lib=GlobalRepresentativeLibrary(clusters=[global_cluster]),
+        ssn_edges=set(),
+    )
+
+    for hits in ([weak, strong], [strong, weak]):
+        stage = SSNBuilderStage(aligner=MockAligner(), edge_completion_mode="full")
+        ssn = stage.run(genomes, {"A": _asymmetric_intra(local_clusters, hits)}, incremental)
+
+        assert len(ssn.edges) == 1
+        edge = next(iter(ssn.edges))
+        assert {edge.source, edge.target} == {"A|1", "A|2"}
+        assert edge.identity == 0.9
+        assert edge.bitscore == 90.0

@@ -49,6 +49,7 @@ from ..core.entities import (
 from ..core.events import ClusterCreated, DomainEvent, EventBus
 from ..ports.aligner_port import AlignerPort
 from ..ports.clustering_port import ClusteringPort
+from .hit_selection import best_hit_by_pair
 
 logger = logging.getLogger(__name__)
 
@@ -115,15 +116,21 @@ class IntraGenomeStage:
         for hit in hits:
             if hit.query_id == hit.subject_id:
                 continue   # 自身比对(all-vs-all 场景下 query/target 来自同一份序列集合)
-            identity_map[(hit.query_id, hit.subject_id)] = hit.identity
-            identity_map[(hit.subject_id, hit.query_id)] = hit.identity
-            # 第二轮漏洞3修复(2026-10-03, 与用户确认): 同步记录 coverage,
-            # 用于代表选取阶段的高置信判定不再只看 identity。
-            coverage_map[(hit.query_id, hit.subject_id)] = hit.coverage
-            coverage_map[(hit.subject_id, hit.query_id)] = hit.coverage
             pairwise_hits.append(hit)
             if passes_inclusion_cutoff(hit, self._cutoff_i, self._cutoff_c, self._cov_mode):
                 graph.add_edge(hit.query_id, hit.subject_id)
+
+        # 代码深度检查问题9(2026-11-29 与用户确认): 每对无序基因只取一条最佳 hit
+        # (identity -> coverage -> bitscore -> 字典序), 同一条 hit 同时填充
+        # identity_map 与 coverage_map, 不再各自"后写覆盖"。
+        # 第二轮漏洞3修复(2026-10-03, 与用户确认): 同步记录 coverage,
+        # 用于代表选取阶段的高置信判定不再只看 identity。
+        # 建图(上方)仍遍历全部 hit, pairwise_hits 也保留原始全部 hit。
+        for hit in best_hit_by_pair(pairwise_hits).values():
+            identity_map[(hit.query_id, hit.subject_id)] = hit.identity
+            identity_map[(hit.subject_id, hit.query_id)] = hit.identity
+            coverage_map[(hit.query_id, hit.subject_id)] = hit.coverage
+            coverage_map[(hit.subject_id, hit.query_id)] = hit.coverage
 
         groups = self._clustering.cluster(graph)
 

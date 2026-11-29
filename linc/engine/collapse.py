@@ -18,6 +18,7 @@
 from typing import Dict, Optional
 
 from ..core.entities import GenomeIntraResult, IncrementalResult
+from .hit_selection import best_hit_by_pair
 
 
 def compute_collapse_map(
@@ -62,11 +63,13 @@ def compute_collapse_map(
             if not reps or any(r not in collapse_map for r in reps):
                 continue
             if pair_identity is None:
-                pair_identity = {}
-                for hit in intra.pairwise_hits:
-                    key = frozenset((hit.query_id, hit.subject_id))
-                    if hit.identity > pair_identity.get(key, -1.0):
-                        pair_identity[key] = hit.identity
+                # 代码深度检查问题9(2026-11-29 与用户确认): 与 Stage 2/SSN 共用
+                # 最佳 hit 规则; identity 相同时由 coverage/bitscore/字典序打破平局,
+                # 这里只取其 identity。
+                pair_identity = {
+                    key: hit.identity
+                    for key, hit in best_hit_by_pair(intra.pairwise_hits).items()
+                }
             for member in sorted(local_cluster.member_ids - set(reps)):
                 best_rep = min(
                     reps,

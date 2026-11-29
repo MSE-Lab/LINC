@@ -373,3 +373,79 @@ def test_edge_completion_mode_full_keeps_all_pairwise_hits():
         frozenset((b.gene_id, c.gene_id)),
         frozenset((b.gene_id, d.gene_id)),
     }
+
+
+
+class _FixedHitsAligner:
+    """search() 返回预设 hit 列表的替身, 用于构造 A->B 与 B->A 数值不对称的场景
+    (MockAligner.set_result 对两个方向存同一条结果, 无法表达不对称)。"""
+
+    def __init__(self, hits):
+        self._hits = list(hits)
+
+    def build_index(self, genes, index_id=None):
+        return list(genes)
+
+    def search(self, query, index, tag=None, self_search=False):
+        return list(self._hits)
+
+    def cleanup_search(self, index, tag=None):
+        return None
+
+
+def _asymmetric_hits(a: Gene, b: Gene):
+    # a->b 数值高, b->a 数值低; 两个方向的 hit 都通过 cutoff_i, 所以 a/b 成簇。
+    return [_result(a, b, 0.9), _result(b, a, 0.6)]
+
+
+def test_representative_selection_uses_best_hit_not_last_written():
+    # 代码深度检查问题9(2026-11-29 与用户确认): 同一对基因两个方向数值不一致时,
+    # 代表选取用"最佳 hit"(identity 最大), 而不是后写覆盖。
+    # 最佳 hit identity=0.9 >= cutoff_ii => 簇整体均质, 只选 1 个中心代表;
+    # 若沿用旧的"后写覆盖"(0.6 < cutoff_ii), 会走多代表逻辑选出 2 个代表。
+    a, b = _make_gene("g1", 1), _make_gene("g1", 2)
+    genome = Genome(genome_id="g1", file_path="g1.faa", genes=[a, b])
+
+    result = _stage(
+        _FixedHitsAligner(_asymmetric_hits(a, b)),
+        cutoff_i=0.5, cutoff_ii=0.8, cutoff_c=0.5, edge_completion_mode="full",
+    ).run(genome)
+
+    assert result.n_clusters == 1
+    assert len(result.local_clusters[0].representative_ids) == 1
+
+
+def test_representative_selection_is_independent_of_hit_order():
+    a, b = _make_gene("g1", 1), _make_gene("g1", 2)
+    genome = Genome(genome_id="g1", file_path="g1.faa", genes=[a, b])
+    hits = _asymmetric_hits(a, b)
+
+    forward = _stage(
+        _FixedHitsAligner(hits), cutoff_ii=0.8, cutoff_c=0.5, edge_completion_mode="full",
+    ).run(genome)
+    backward = _stage(
+        _FixedHitsAligner(list(reversed(hits))),
+        cutoff_ii=0.8, cutoff_c=0.5, edge_completion_mode="full",
+    ).run(genome)
+
+    assert (
+        forward.local_clusters[0].representative_ids
+        == backward.local_clusters[0].representative_ids
+    )
+    assert len(forward.local_clusters[0].representative_ids) == 1
+
+
+def test_pairwise_hits_still_keep_all_raw_hits_for_asymmetric_pair():
+    # 持久化的 pairwise_hits 保留原始全部 hit(存储格式不变), 取舍只发生在使用处。
+    a, b = _make_gene("g1", 1), _make_gene("g1", 2)
+    genome = Genome(genome_id="g1", file_path="g1.faa", genes=[a, b])
+
+    result = _stage(
+        _FixedHitsAligner(_asymmetric_hits(a, b)),
+        cutoff_ii=0.8, cutoff_c=0.5, edge_completion_mode="full",
+    ).run(genome)
+
+    assert sorted((h.query_id, h.subject_id, h.identity) for h in result.pairwise_hits) == [
+        (a.gene_id, b.gene_id, 0.9),
+        (b.gene_id, a.gene_id, 0.6),
+    ]

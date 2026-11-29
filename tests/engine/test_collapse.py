@@ -7,6 +7,7 @@ from typing import List, Set
 import networkx as nx
 
 from linc.core.entities import (
+    AlignmentResult,
     Cluster,
     CompleteSSN,
     GenomeIntraResult,
@@ -122,6 +123,39 @@ def test_local_member_tie_break_is_lexicographic_with_prefix_ids():
     )
     result = compute_collapse_map(join, {"g": intra}, 0.8, 0.5)
     assert result["X"] == "R1"
+
+
+def test_local_member_anchor_uses_best_hit_identity_for_asymmetric_pairs():
+    # 代码深度检查问题9(2026-11-29 与用户确认): 局部成员依附"最相似"的局部代表时,
+    # 同一对基因两个方向的 hit 取最佳 hit(identity 较大者), 与 hit 先后顺序无关。
+    # X 与 L1 的最佳 identity=0.9(另一方向仅 0.5), 与 L2 为 0.7 => 应依附 L1 的锚点 R1。
+    cluster = Cluster(
+        cluster_id="c1", representative_ids={"R1", "R2"},
+        member_ids={"R1", "R2", "L1", "L2"},
+    )
+    join = _join([cluster], [_edge("L1", "R1", 0.9), _edge("L2", "R2", 0.9)])
+
+    def _hit(q, s, identity):
+        return AlignmentResult(
+            query_id=q, subject_id=s, identity=identity,
+            query_cover=0.9, subject_cover=0.9,
+            evalue=0.0, bitscore=100.0, alignment_length=100,
+        )
+
+    hits = [_hit("L1", "X", 0.5), _hit("X", "L1", 0.9), _hit("L2", "X", 0.7)]
+    for ordered in (hits, list(reversed(hits))):
+        intra = GenomeIntraResult(
+            genome_id="g",
+            local_clusters=[
+                LocalCluster(
+                    cluster_id="lc", member_ids={"L1", "L2", "X"},
+                    representative_ids=["L1", "L2"],
+                ),
+            ],
+            pairwise_hits=ordered,
+        )
+        result = compute_collapse_map(join, {"g": intra}, 0.8, 0.5)
+        assert result["X"] == "R1"
 
 
 def test_family_refine_expands_collapsed_genes_into_anchor_family():
