@@ -274,7 +274,7 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
         "coverage": _min_median_max(coverages),
         "weight": _min_median_max(weights),
         "edge_completion_mode": ssn.edge_completion_mode if ssn is not None else None,
-        "family_mode": config.get("family_mode", "full_graph"),
+        "family_mode": config.get("family_mode", "collapsed"),
     }
 
     # ---- families 聚合 ----

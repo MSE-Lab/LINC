@@ -204,14 +204,6 @@ class Pipeline:
         # `threads` 是纯性能参数(传给 mcl 的 `-te` 线程数), 不影响算法结果, 修改它不应被视为"参数不一致"而触发
         # ConfigMismatchError/强制重算。
         non_semantic_fields = {"threads", "dump_raw_hits"}
-        # 旧版 config 不含 family_mode / search_evalue / touch_evalue 时按默认值视为一致。
-        historical_config = dict(historical_config)
-        historical_config.setdefault("family_mode", "full_graph")
-        historical_config.setdefault("search_evalue", 1e-5)
-        historical_config.setdefault("touch_evalue", None)
-        # 旧版 config 不含 mcl_min_component_size: 旧行为只跳过 size=1 的孤立节点, 等价于阈值 2, 因此按 2 视为历史值, 与新默认值 5
-        # 比较时会如实报告不一致(避免新旧阈值产出的结果被悄悄混用)。
-        historical_config.setdefault("mcl_min_component_size", 2)
         mismatched = {
             key: (historical_config.get(key), current_config[key])
             for key in current_config

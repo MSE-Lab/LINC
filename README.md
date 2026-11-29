@@ -146,11 +146,13 @@ linc run -i A -a C -o out    # append C again -> A+B+C
 
 ### 4. Pan-Genome Analysis (`linc pan`)
 
-Generate presence/absence matrix and core/accessory genome partition summary:
+Generate a read-only report from a completed `linc run` output directory (pan-genome classification, presence/absence matrix, SSN/family/MCL statistics, SVG charts, an interactive family subgraph and an HTML report):
 
 ```bash
-linc pan -g output/Orthogroups.txt -m output/gene_genome.tsv -o output/pan_genome/
+linc pan -o output/
 ```
+
+`-o` points to the same directory that was passed to `linc run -o`; `linc pan` reads the state under `output/linc_work/state` (it does not read `Orthogroups.txt` or `gene_genome.tsv`) and writes everything into `output/report/` by default (override with `--report-dir`).
 
 > **Concurrency and safety:** `linc pan` is read-only with respect to `linc_work/state`, and it takes the same exclusive directory lock as `linc run`: it cannot run at the same time as `linc run` (or another `linc pan`) on the same `-o`; the later process is refused with an error. If a previous `linc run` was interrupted while committing state (e.g. during `--append`), `linc pan` refuses to read the possibly mixed old/new state and asks you to recover it first by rerunning the original command with `--resume` (or repeating the original `-a` command).
 
@@ -185,9 +187,12 @@ linc pan -g output/Orthogroups.txt -m output/gene_genome.tsv -o output/pan_genom
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
-| `-g, --orthogroups` | *Required* | Path to `Orthogroups.txt` produced by `linc run` |
-| `-m, --gene-genome` | *Required* | Path to `gene_genome.tsv` produced by `linc run` |
-| `-o, --output-dir` | *Required* | Destination directory for pan-genome analysis results |
+| `-o, --output-dir` | `output` | The `linc run -o` output directory (must contain `linc_work/state`) |
+| `--report-dir` | `<output_dir>/report` | Custom directory for the report files |
+| `--family` | top families by size | Family ID to render as an interactive subgraph in `ssn.html`; repeatable |
+| `--graphml` | `False` | Also export the selected families' subgraph as `ssn_view.graphml` |
+| `--top-families` | `30` | Number of top families / components listed in the report (must be >= 1) |
+| `--quiet` | `False` | Suppress progress logs; only print the final report location |
 
 ---
 
@@ -203,16 +208,24 @@ Running `linc run` generates the following files in `--output-dir`:
 - **`ssn_summary.json`**: SSN node and edge completion statistics.
 - **`family_summary.json`**: MCL clustering metrics and family size distribution.
 
-Running `linc pan` outputs:
+Running `linc pan` writes the following files into the report directory (`<output_dir>/report/` by default):
 
+- **`report.html`**: Self-contained report page linking all the files below.
+- **`ssn.html`**: Interactive family subgraph (Cytoscape; loaded from a CDN).
+- **`run_summary.json`**: Machine-readable summary of the whole run. A copy is also written to `<output_dir>/run_summary.json`.
 - **`presence_absence_matrix.tsv`**: Gene copy-number matrix across all genomes for each orthogroup.
-- **`pan_genome_summary.json`**: Pan-genome classification breakdown:
+- **`pan_genome_summary.tsv`**: Pan-genome classification breakdown (number and percentage of orthogroups), plus the `single-copy-core` and `cloud+singleton` rows:
   - **Core**: Present in $\ge 99\%$ of genomes
   - **Soft-Core**: Present in $[95\%, 99\%)$ of genomes
   - **Shell**: Present in $[15\%, 95\%)$ of genomes
   - **Cloud**: Present in $< 15\%$ of genomes
   - **Singleton**: Single-gene families
 - **`per_genome_breakdown.tsv`**: Number of genes per category for each individual genome.
+- **`ssn_nodes.tsv`**, **`ssn_edges.tsv`**: All SSN gene nodes (family, component, degree, representative flag, length) and edges (identity, coverage, bitscore, weight, same-family flag).
+- **`family_members.tsv`**, **`family_stats.tsv`**: Family membership list; per-family size, genome count, edge density and pan-genome category.
+- **`mcl_components.tsv`**, **`cluster_size_distribution.tsv`**: Connected components before MCL with their sub-family split; family size histogram.
+- **SVG charts**: `cluster_size_distribution.svg`, `mcl_before_after.svg`, `mcl_top_components.svg`, `pan_genome_families.svg`, `pan_genome_genes.svg`.
+- **`ssn_view.graphml`**: Only with `--graphml`.
 
 ---
 
