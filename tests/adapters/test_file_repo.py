@@ -507,3 +507,117 @@ def test_read_only_load_still_detects_run_id_mismatch(tmp_path):
     reader = FileRepository(str(state_dir), read_only=True)
     with pytest.raises(StateCorruptedError):
         reader.load_genomes()
+
+
+
+# ---- fsync 掉电持久性(第二轮审查第5条, 2026-11-29 与用户确认) ----
+
+def _record_fsync_and_replace(monkeypatch):
+    """记录 os.fsync(区分文件/目录)与 os.replace(目标文件名)的先后顺序。"""
+    import os
+    import stat
+
+    events = []
+    real_fsync = os.fsync
+    real_replace = os.replace
+
+    def fake_fsync(fd):
+        kind = "dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file"
+        events.append(("fsync", kind))
+        return real_fsync(fd)
+
+    def fake_replace(src, dst, *args, **kwargs):
+        events.append(("replace", os.path.basename(dst)))
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", fake_fsync)
+    monkeypatch.setattr(os, "replace", fake_replace)
+    return events
+
+
+def test_save_fsyncs_file_before_replace_and_dir_after(tmp_path, monkeypatch):
+    repo = FileRepository(str(tmp_path / "state"))
+    repo._get_or_create_run_id()  # run_id.pkl 的创建不属于本用例关注的顺序
+    events = _record_fsync_and_replace(monkeypatch)
+
+    repo.save_genomes({"g1": Genome(genome_id="g1", file_path="g1.faa")})
+
+    assert events == [
+        ("fsync", "file"),
+        ("replace", "genomes.pkl"),
+        ("fsync", "dir"),
+    ]
+
+
+def test_commit_state_batch_fsync_order(tmp_path, monkeypatch):
+    repo = FileRepository(str(tmp_path / "state"))
+    repo._get_or_create_run_id()
+    events = _record_fsync_and_replace(monkeypatch)
+
+    repo.commit_state_batch({
+        "genomes": {"g1": Genome(genome_id="g1", file_path="g1.faa")},
+        "config": {"k": 1},
+    })
+
+    assert events == [
+        # 阶段一: 两个 .new 先各自 fsync, 再 fsync 目录
+        ("fsync", "file"),
+        ("fsync", "file"),
+        ("fsync", "dir"),
+        # 提交点: 标记内容 fsync -> 改名 -> fsync 目录
+        ("fsync", "file"),
+        ("replace", "commit_pending.json"),
+        ("fsync", "dir"),
+        # 阶段二: 逐个改名, 全部完成后 fsync 目录
+        ("replace", "genomes.pkl"),
+        ("replace", "config.pkl"),
+        ("fsync", "dir"),
+    ]
+    assert not (tmp_path / "state" / "commit_pending.json").exists()
+
+
+def test_run_id_file_is_fsynced_on_creation(tmp_path, monkeypatch):
+    import os
+
+    repo = FileRepository(str(tmp_path / "state"))
+    events = _record_fsync_and_replace(monkeypatch)
+
+    repo._get_or_create_run_id()
+
+    assert events == [("fsync", "file"), ("fsync", "dir")]
+    assert os.path.exists(tmp_path / "state" / "run_id.pkl")
+
+
+def test_directory_fsync_oserror_does_not_fail_save(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    repo = FileRepository(str(tmp_path / "state"))
+    real_fsync = os.fsync
+
+    def fake_fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("directory fsync not supported")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fake_fsync)
+
+    repo.save_genomes({"g1": Genome(genome_id="g1", file_path="g1.faa")})
+    repo.commit_state_batch({"config": {"k": 2}})
+
+    assert set(FileRepository(str(tmp_path / "state")).load_genomes()) == {"g1"}
+    assert FileRepository(str(tmp_path / "state")).load_config() == {"k": 2}
+
+
+def test_fsynced_files_are_valid_gzip_and_roundtrip(tmp_path):
+    state_dir = tmp_path / "state"
+    repo = FileRepository(str(state_dir))
+    repo.save_genomes({"g1": Genome(genome_id="g1", file_path="g1.faa")})
+    repo.commit_state_batch({"config": {"k": 3}})
+
+    for name in ("genomes.pkl", "config.pkl"):
+        with gzip.open(state_dir / name, "rb") as fh:
+            wrapped = pickle.load(fh)
+        assert wrapped["__schema_version__"] == FileRepository.SCHEMA_VERSION
+    assert FileRepository(str(state_dir)).load_config() == {"k": 3}
+    assert not any(p.name.endswith((".tmp", ".new")) for p in state_dir.iterdir())

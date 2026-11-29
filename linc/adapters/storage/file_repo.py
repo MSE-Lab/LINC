@@ -28,6 +28,14 @@
 所有 .new 都已写完, 把剩余的 .new 改名前滚并删除标记(可重复执行/幂等); 标记
 不存在但有零散 .new -> 崩溃发生在提交点之前, 旧状态完整, 直接删除这些 .new。
 最终要么整批生效, 要么整批不生效。
+
+掉电持久性(第二轮审查第5条, 2026-11-29 与用户确认): 所有 state 的 .tmp/.new、
+提交标记和 run_id.pkl 写完后都会 flush + `os.fsync`, 并在 `os.replace` 之后对
+state 目录做 fsync(目录不支持时忽略 OSError)。因此批量提交的标记一旦可见,
+它指向的 .new 内容必已落盘, 前滚不会把残缺文件改名成正式状态。进程崩溃本来就
+安全, 这里补的是整机掉电/内核崩溃场景。`append_audit_log` 与各 `*_summary.json`
+不做 fsync(日志/可重新生成的输出)。macOS 上 `os.fsync` 不保证落到盘面
+(需 F_FULLFSYNC), 这里不使用 F_FULLFSYNC。
 """
 import gzip
 import json
@@ -40,6 +48,20 @@ from typing import Any, Dict, List, Optional
 from ...core.entities import CompleteSSN, Genome, GenomeIntraResult, IncrementalResult, OrthologFamily
 
 logger = logging.getLogger(__name__)
+
+
+def _fsync_dir(path: str) -> None:
+    """对目录做 fsync, 使其中的新建/改名条目落盘; 平台或文件系统不支持时忽略。"""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 class StateCorruptedError(RuntimeError):
@@ -127,6 +149,9 @@ class FileRepository:
             self._run_id = str(uuid.uuid4())
             with open(self._run_id_path, "wb") as fh:
                 pickle.dump(self._run_id, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            _fsync_dir(self._state_dir)
         return self._run_id
 
     def _peek_run_id(self) -> Optional[str]:
@@ -147,16 +172,21 @@ class FileRepository:
         tmp_path = path + ".tmp"
         self._write_wrapped(tmp_path, obj)
         os.replace(tmp_path, path)
+        _fsync_dir(self._state_dir)
 
     def _write_wrapped(self, target_path: str, obj) -> None:
-        """把 obj 包上 schema/run_id 标记后 gzip+pickle 写到 target_path。"""
+        """把 obj 包上 schema/run_id 标记后 gzip+pickle 写到 target_path, 并 fsync。"""
         wrapped = {
             "__schema_version__": self.SCHEMA_VERSION,
             "__run_id__": self._get_or_create_run_id(),
             "payload": obj,
         }
-        with gzip.open(target_path, "wb") as fh:
-            pickle.dump(wrapped, fh)
+        with open(target_path, "wb") as raw:
+            # 先关闭 gzip 层(写出尾部校验), 再对底层文件 flush + fsync。
+            with gzip.GzipFile(fileobj=raw, mode="wb") as gz:
+                pickle.dump(wrapped, gz)
+            raw.flush()
+            os.fsync(raw.fileno())
 
     # ---- 多文件原子批量提交(2026-11-26, 代码深度检查问题3) ----
     def commit_state_batch(self, entries: Dict[str, Any]) -> None:
@@ -177,13 +207,18 @@ class FileRepository:
         # 阶段一: 全部写成 .new, 旧状态完全未动。
         for key in keys:
             self._write_wrapped(self._path(key) + self._NEW_SUFFIX, entries[key])
+        # 所有 .new 内容已 fsync; 再让它们的目录条目落盘, 之后才写标记。
+        _fsync_dir(self._state_dir)
 
-        # 提交点: 原子写入标记文件。
+        # 提交点: 原子写入标记文件(标记内容 fsync 后才改名, 改名后再 fsync 目录)。
         marker_path = os.path.join(self._state_dir, self._COMMIT_MARKER)
         marker_tmp = marker_path + ".tmp"
         with open(marker_tmp, "w", encoding="utf-8") as fh:
             json.dump({"keys": keys}, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(marker_tmp, marker_path)
+        _fsync_dir(self._state_dir)
 
         # 阶段二: 逐个改名生效, 全部完成后删除标记。
         self._roll_forward(keys)
@@ -194,6 +229,8 @@ class FileRepository:
             new_path = self._path(key) + self._NEW_SUFFIX
             if os.path.exists(new_path):
                 os.replace(new_path, self._path(key))
+        # 全部改名后落盘目录条目, 之后调用方才会删除标记。
+        _fsync_dir(self._state_dir)
 
     def has_pending_commit(self) -> bool:
         """只读检查是否存在未完成批量提交的残留(标记、标记临时文件或零散 .new)。
