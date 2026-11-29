@@ -645,3 +645,105 @@ def test_resume_crash_mid_way_does_not_prematurely_overwrite_config(tmp_path, mo
     )
     with pytest.raises(ConfigMismatchError):
         retry_pipeline.resume([str(file_path)])
+
+
+def _run_base_then_prepare_append(tmp_path, edge_completion_mode):
+    """先用 MockAligner 完整 run 一次基础数据集(指定 edge_completion_mode),
+    并准备好待追加的文件, 返回 (repo, append_file)。"""
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    file_a = input_dir / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+
+    repo = FileRepository(str(tmp_path / "state"))
+    Pipeline(
+        aligner=MockAligner(),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=repo,
+        config=PipelineConfig(edge_completion_mode=edge_completion_mode),
+    ).run([str(file_a)])
+
+    append_dir = tmp_path / "append"
+    append_dir.mkdir()
+    file_b = append_dir / "gB.faa"
+    _write_fasta(str(file_b), [("y", "MKL")])
+    return repo, file_b
+
+
+def test_append_full_mode_raises_clear_error_when_historical_index_missing(tmp_path):
+    # 代码深度检查问题7(2026-11-29 与用户确认): full 模式的跨基因组补边会复用
+    # 历史基因组的索引, 索引缺失时 append 应尽早抛 IndexMissingError, 错误信息
+    # 点名缺失的 genome_id, 且历史 state 保持不变。
+    repo, file_b = _run_base_then_prepare_append(tmp_path, "full")
+
+    append_pipeline = Pipeline(
+        aligner=_IndexAlwaysMissingAligner(),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=repo,
+        config=PipelineConfig(edge_completion_mode="full"),
+    )
+    with pytest.raises(IndexMissingError) as exc_info:
+        append_pipeline.append([str(file_b)])
+
+    message = str(exc_info.value)
+    assert "--append" in message
+    assert "G00001" in message
+    assert "representative_member" in message
+    # 失败发生在任何落盘之前: 历史 state 里仍然只有基础基因组, 也没有审计记录。
+    assert {g.source_file_name for g in repo.load_genomes().values()} == {"gA"}
+    assert repo.load_append_history() == []
+
+
+def test_append_representative_member_mode_ignores_missing_historical_index(tmp_path):
+    # 非 full 模式 append 用不到历史索引, 不应被多余地拒绝。
+    repo, file_b = _run_base_then_prepare_append(tmp_path, "representative_member")
+
+    append_pipeline = Pipeline(
+        aligner=_IndexAlwaysMissingAligner(),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=repo,
+        config=PipelineConfig(edge_completion_mode="representative_member"),
+    )
+    appended = append_pipeline.append([str(file_b)])
+
+    assert {g.source_file_name for g in appended.genomes.values()} == {"gA", "gB"}
+
+
+def test_append_full_mode_passes_when_historical_indexes_exist(tmp_path):
+    # full 模式、索引齐全: 检查通过, append 正常完成。
+    repo, file_b = _run_base_then_prepare_append(tmp_path, "full")
+
+    append_pipeline = Pipeline(
+        aligner=MockAligner(),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=repo,
+        config=PipelineConfig(edge_completion_mode="full"),
+    )
+    appended = append_pipeline.append([str(file_b)])
+
+    assert {g.source_file_name for g in appended.genomes.values()} == {"gA", "gB"}
+
+
+def test_check_genome_indexes_message_differs_between_resume_and_append(tmp_path):
+    # `_check_genome_indexes` 的 action 参数区分报错文字; 默认(resume)保持原文案;
+    # 非法 action 直接报错。
+    repo, _ = _run_base_then_prepare_append(tmp_path, "full")
+    intra_results = repo.load_intra_results()
+    pipeline = Pipeline(
+        aligner=_IndexAlwaysMissingAligner(),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=repo,
+        config=PipelineConfig(edge_completion_mode="full"),
+    )
+
+    with pytest.raises(IndexMissingError, match="--resume 失败"):
+        pipeline._check_genome_indexes(intra_results)
+    with pytest.raises(IndexMissingError, match="--append 失败"):
+        pipeline._check_genome_indexes(intra_results, action="append")
+    with pytest.raises(ValueError):
+        pipeline._check_genome_indexes(intra_results, action="bogus")

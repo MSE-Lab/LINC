@@ -147,21 +147,42 @@ class Pipeline:
         self._repository = repository
         self._config = config
 
-    def _check_genome_indexes(self, intra_results: Dict[str, GenomeIntraResult]) -> None:
+    def _check_genome_indexes(
+        self,
+        intra_results: Dict[str, GenomeIntraResult],
+        action: str = "resume",
+    ) -> None:
         """校验 `intra_results` 中每个非空 `genome_index` 对应的索引仍可用。
 
-        仅在 `--resume` 从历史 state 加载 `intra_results` 时调用(第二轮
+        `--resume` 从历史 state 加载 `intra_results` 时调用(第二轮
         漏洞5, 2026-10-03 与用户确认): 后续 Stage(GlobalJoinStage/
         SSNBuilderStage)会直接复用这些 handle 发起 `search`, 若对应索引
         已被用户手动删除, 应在此处提前失败并给出清晰指引, 而不是让比对
         工具子进程崩溃。
+
+        代码深度检查问题7(2026-11-29 与用户确认): `append()` 在
+        `edge_completion_mode == "full"` 且未触发 --force 重算时也调用本方法
+        (full 模式补边会复用历史基因组的索引作为 target), `action` 用于区分
+        `resume`/`append` 两种场景的报错文字。
         """
+        if action not in ("resume", "append"):
+            raise ValueError(f"未知的 action: {action!r}")
         missing = [
             genome_id
             for genome_id, intra in intra_results.items()
             if intra.genome_index is not None
             and not self._aligner.index_exists(intra.genome_index)
         ]
+        if missing and action == "append":
+            raise IndexMissingError(
+                "--append 失败: 以下历史基因组的比对索引已缺失(可能被手动删除), "
+                f"而 --edge-completion-mode full 的跨基因组补边需要复用它们: "
+                f"{sorted(missing)}; 本次追加尚未写入任何结果, 历史 state 未被改动。"
+                "可改用 --edge-completion-mode representative_member 追加"
+                "(该模式不需要历史索引, 但与历史参数不一致时会被一致性校验拒绝, "
+                "请先确认历史运行所用的模式), 或者对全部数据(含本次要追加的)"
+                "重新执行一次完整的 `linc run`(需清理 -o 或换新目录)。"
+            )
         if missing:
             raise IndexMissingError(
                 "--resume 失败: 以下基因组的比对索引已缺失(可能被手动删除), "
@@ -526,6 +547,14 @@ class Pipeline:
         historical_genomes = repo.load_genomes()
         historical_intra = repo.load_intra_results()
         historical_join = repo.load_join_result()
+
+        # 代码深度检查问题7(2026-11-29 与用户确认): 只有 full 模式的跨基因组补边
+        # 会复用历史基因组索引作为 target; none/representative_member 模式用不到,
+        # 不检查以免无谓拒绝。forced_override 时历史基因组会被重算并重建索引,
+        # 也无需检查。能走到这里说明本次模式与历史模式一致(否则上面已抛错)。
+        # 放在加载新基因组之前, 让缺失索引尽早、明确地失败。
+        if self._config.edge_completion_mode == "full" and not forced_override:
+            self._check_genome_indexes(historical_intra, action="append")
 
         new_genomes = GenomeLoadStage().run(
             new_genome_files, existing_genomes=historical_genomes
