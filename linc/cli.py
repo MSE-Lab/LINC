@@ -216,8 +216,10 @@ def _build_gene_id_to_original(genomes: dict) -> dict:
 
 
 def _write_orthogroups_txt(families, gene_id_to_original: dict, path: str) -> None:
-    """输出 Orthogroups.txt(一行一个 ortholog group): 第一列是 OG 编号, 第二列是该家族全部成员的原始序列 ID(不再是 LINC 内部重编码后的
-    gene_id), 用空格分隔(整体格式)。
+    """输出 Orthogroups.txt(一行一个 ortholog group), 格式与 OrthoFinder 一致: `OG0000000: gene_1 gene_2 ...`。
+
+    OG 编号后跟英文冒号加一个空格, 之后是该家族全部成员的原始序列 ID(不再是 LINC 内部重编码后的 gene_id),
+    成员之间用单个空格分隔, 按字典序排列。
     """
     with open(path, "w", encoding="utf-8") as fh:
         for family in families:
@@ -225,7 +227,7 @@ def _write_orthogroups_txt(families, gene_id_to_original: dict, path: str) -> No
                 gene_id_to_original.get(gene_id, gene_id)
                 for gene_id in sorted(family.member_genes)
             ]
-            fh.write(f"{family.family_id}\t{' '.join(members)}\n")
+            fh.write(f"{family.family_id}: {' '.join(members)}\n")
 
 
 def _write_gene_genome_tsv(genomes: dict, path: str) -> None:

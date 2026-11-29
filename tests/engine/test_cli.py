@@ -483,14 +483,17 @@ def test_run_writes_family_summary_and_orthogroups(tmp_path):
     lines = content.strip().splitlines()
     assert len(lines) == family_summary["n_families"]
     for line in lines:
-        og_id, members = line.split("\t")
+        # 格式与 OrthoFinder 一致: "OG0000000: gene_1 gene_2 ..."
+        assert "\t" not in line
+        og_id, members = line.split(": ", 1)
         assert og_id.startswith("OG")
+        assert len(og_id) == len("OG0000000")
         assert len(members.split(" ")) >= 1
     # 核心修复验证: Orthogroups.txt 中的成员 ID
     # 必须是原始 FASTA header("g1"/"g2"/"g3"), 不能是 LINC 内部重编码后的
     # gene_id(形如 "G00001|1")。
     assert "|" not in content
-    all_members = " ".join(line.split("\t")[1] for line in lines)
+    all_members = " ".join(line.split(": ", 1)[1] for line in lines)
     for original_id in ("g1", "g2", "g3"):
         assert original_id in all_members.split(" ")
 

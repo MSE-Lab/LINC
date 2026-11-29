@@ -195,7 +195,7 @@ linc pan -g output/Orthogroups.txt -m output/gene_genome.tsv -o output/pan_genom
 
 Running `linc run` generates the following files in `--output-dir`:
 
-- **`Orthogroups.txt`**: Standard tab-delimited orthogroup table (Format: `OG0000000: gene_1 gene_2 ...`), directly compatible with OrthoFinder downstream pipelines.
+- **`Orthogroups.txt`**: One orthogroup per line in the OrthoFinder format `OG0000000: gene_1 gene_2 ...` (the OG ID, a colon and a space, then the original sequence IDs of all members separated by single spaces and sorted lexicographically).
 - **`gene_genome.tsv`**: TSV mapping table mapping each original protein ID to its source genome FASTA filename.
 - **`load_summary.json`**: Gene and genome counts loaded across datasets.
 - **`intra_summary.json`**: Compression statistics and local cluster counts per genome.
