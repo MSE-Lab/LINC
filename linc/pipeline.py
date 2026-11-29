@@ -11,7 +11,7 @@
 - 本次不做"朴素全量比对 vs 增量结果等价性"的端到端集成测试(已与用户确认暂缓)。
 
 第8步(2026-10-02, 与用户确认): `--resume`/`--append` 均依托 `RepositoryPort`
-(实际为 `FileRepository`, 持久化到 `.linc_work/state/`)已持久化的步骤结果:
+(实际为 `FileRepository`, 持久化到 `linc_work/state/`)已持久化的步骤结果:
 - `resume()`: 按 genomes->intra_results->join_result->complete_ssn->families 的
   顺序检查哪些 Stage 已持久化过, 从中断点接着跑完剩余 Stage;
 - `append()`: 新基因组只跑 GenomeLoadStage+IntraGenomeStage, 再与历史
@@ -51,7 +51,7 @@ class IndexMissingError(RuntimeError):
     `GenomeIntraResult.genome_index` 只是 `AlignerPort.build_index` 返回的
     不透明 handle(如 mmseqs/diamond 的 DB 路径), state pkl 只持久化这个
     handle 本身, 不代表其指向的索引文件仍然存在。若用户手动删除了
-    `.linc_work/mmseqs_db`(或 diamond 对应目录)而 state 还在, 直接复用该
+    `linc_work/mmseqs_db`(或 diamond 对应目录)而 state 还在, 直接复用该
     handle 发起比对会在子进程层面崩溃、报错不友好, 因此在 `resume()` 中
     提前校验并抛出本异常, 由调用方(cli.py)给出清晰的修复指引。
     """
@@ -87,7 +87,7 @@ class PipelineConfig:
     # 2026-11-25 与用户确认: 基因数 < 该值的连通分量不做 MCL 细分, 直接输出
     mcl_min_component_size: int = 5
     # 数据管理优化第3项(2026-10-03 与用户确认): 默认 False 即各 Stage 用完
-    # search()/mcl 产生的中间文件即删, 避免 `.linc_work` 无限累积; 设为
+    # search()/mcl 产生的中间文件即删, 避免 `linc_work` 无限累积; 设为
     # True 保留全部中间产物以便调试(索引目录/state pkl 不受影响, 始终保留)。
     keep_intermediate: bool = False
     # 工程审查问题9(2026-10-03 与用户确认): 传给 mcl 的 `-te` 线程数(合并
@@ -188,7 +188,7 @@ class Pipeline:
                 "--resume 失败: 以下基因组的比对索引已缺失(可能被手动删除), "
                 f"而历史 state 仍引用它们: {sorted(missing)}; "
                 "索引与 state 必须配套存在才能安全续跑, 请删除 -o 目录下的 "
-                ".linc_work 后重新执行一次完整的 `linc run`。"
+                "linc_work 后重新执行一次完整的 `linc run`。"
             )
 
     def _check_config_consistency(self, force: bool, action: str) -> bool:
@@ -268,7 +268,7 @@ class Pipeline:
             "直接续跑会产出新旧参数混搭的不一致结果。若确认要覆盖继续, 请加 "
             "--force 显式确认(会强制从 IntraGenomeStage 开始对全部历史基因组"
             "重算, 风险自负); 否则请保持参数与历史一致, 或删除 -o 目录下的 "
-            ".linc_work 后重新执行一次完整的 `linc run`。"
+            "linc_work 后重新执行一次完整的 `linc run`。"
         )
 
     @staticmethod

@@ -1,7 +1,7 @@
 # linc pan — 结果描述/可视化
 
 `linc pan` 从一次已完成的 `linc run` 输出中只读生成报告与可视化,不重跑任何
-Stage,不修改任何 `.linc_work/state`。
+Stage,不修改任何 `linc_work/state`。
 
 ## 用法
 
@@ -9,7 +9,7 @@ Stage,不修改任何 `.linc_work/state`。
 linc pan -o <output_dir>
 ```
 
-`<output_dir>` 是 `linc run -o` 的输出目录(其中含 `.linc_work/state/`)。
+`<output_dir>` 是 `linc run -o` 的输出目录(其中含 `linc_work/state/`)。
 
 可选参数:
 

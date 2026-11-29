@@ -71,7 +71,7 @@ class MMseqsConfig:
     threads: int = 0  # 0 = mmseqs 自动检测
     # build_index 持久化索引的存放目录, 运行期间不自动清理, 贴合 LINC 断点续跑/增量添加
     # 数据的定位。无默认值(代码深度检查问题13, 2026-11-29 与用户确认): 之前的相对路径
-    # 默认值会让直接使用 Python API 的调用在 cwd 下悄悄生成 `output/.linc_work/`、
+    # 默认值会让直接使用 Python API 的调用在 cwd 下悄悄生成 `output/linc_work/`、
     # 与 `-o` 脱钩, 因此改为必须显式指定; 为 None 时调用 build_index 会抛 ValueError。
     # 一次性比对(align_all_vs_all/align_query_vs_subject)走临时目录, 不受影响。
     work_dir: Optional[str] = None
@@ -252,7 +252,7 @@ class MMseqsAligner:
         if not self._config.work_dir:
             raise ValueError(
                 "MMseqsConfig.work_dir 未设置: build_index 需要显式指定持久化索引的"
-                "存放目录(CLI 会自动设为 <输出目录>/.linc_work/mmseqs_db)。"
+                "存放目录(CLI 会自动设为 <输出目录>/linc_work/mmseqs_db)。"
             )
         index_id = index_id or uuid.uuid4().hex
         index_dir = os.path.join(self._config.work_dir, index_id)

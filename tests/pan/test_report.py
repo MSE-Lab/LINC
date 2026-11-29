@@ -87,7 +87,7 @@ def test_build_report_html_has_professional_markup():
 
 def _save_state_to_disk(out_dir):
     state = _make_state()
-    repo = FileRepository(str(out_dir / ".linc_work" / "state"))
+    repo = FileRepository(str(out_dir / "linc_work" / "state"))
     repo.save_genomes(state.genomes)
     repo.save_families(state.families)
     repo.save_complete_ssn(state.complete_ssn)

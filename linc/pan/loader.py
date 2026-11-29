@@ -57,12 +57,12 @@ class LoadedState:
 
 
 def state_dir_of(output_dir: str) -> str:
-    """返回 `<output_dir>/.linc_work/state` 路径。"""
-    return os.path.join(output_dir, ".linc_work", "state")
+    """返回 `<output_dir>/linc_work/state` 路径。"""
+    return os.path.join(output_dir, "linc_work", "state")
 
 
 def load_state(output_dir: str) -> LoadedState:
-    """只读加载 `<output_dir>/.linc_work/state` 下的全部持久化数据。
+    """只读加载 `<output_dir>/linc_work/state` 下的全部持久化数据。
 
     必需文件: `genomes.pkl` 与 `families.pkl`(泛基因组与家族统计的最小依赖)。
     其余(`complete_ssn.pkl` / `intra_results.pkl` / `join_result.pkl` /

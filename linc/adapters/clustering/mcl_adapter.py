@@ -31,7 +31,7 @@ class MCLConfig:
 
     # 持久化中间文件(.abc 输入/mcl 输出)的存放目录, 运行期间不自动清理, 与 mmseqs_db/
     # diamond_db 的既有约定保持一致。无默认值(代码深度检查问题13, 2026-11-29 与用户确认):
-    # 相对路径默认值会让直接使用 Python API 的调用在 cwd 下悄悄生成 `output/.linc_work/`、
+    # 相对路径默认值会让直接使用 Python API 的调用在 cwd 下悄悄生成 `output/linc_work/`、
     # 与 `-o` 脱钩, 且默认路径下两次独立调用会互相覆盖; 因此必须显式指定,
     # 为 None 时 cluster()(有边图)与 cleanup() 会抛 ValueError。
     work_dir: Optional[str] = None
@@ -138,7 +138,7 @@ class MCLClustering:
         if not self._config.work_dir:
             raise ValueError(
                 "MCLConfig.work_dir 未设置: 持久化 mcl 中间文件需要显式指定存放目录"
-                "(CLI 会自动设为 <输出目录>/.linc_work/mcl)。"
+                "(CLI 会自动设为 <输出目录>/linc_work/mcl)。"
             )
 
     @staticmethod

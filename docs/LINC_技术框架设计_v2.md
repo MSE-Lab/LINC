@@ -250,7 +250,7 @@ class ClusteringPort(Protocol):
 | `adapters/aligners/diamond_adapter.py` | `AlignerPort` | 已实现。接口/组织方式与 `mmseqs_adapter.py` 对齐(`build_index`/`search` + 便捷方法),因 diamond 的 `blastp` 可直接以 fasta 作为 query,`search()` 比 mmseqs 更简单(query 侧无需单独建库) |
 | `adapters/aligners/mock_adapter.py` | `AlignerPort` | 测试用,返回预设/随机比对结果,不依赖外部二进制;同样实现了 `build_index`/`search`(索引 handle 直接是基因列表本身,无实际开销) |
 | `adapters/storage/memory_repo.py` | `RepositoryPort` | 纯内存实现,小规模/测试场景,不支持跨进程 resume |
-| `adapters/storage/file_repo.py` | `RepositoryPort` | **已完成(第8步,2026-10-02)**。与文档原计划的 `sqlite_repo.py` 不同,经与用户确认改为最简单的基于文件(pickle)的持久化方案:每个 Stage 产出序列化为独立文件,存放于 `<output_dir>/.linc_work/state/`,与现有 `mmseqs_db`/`diamond_db` 等索引目录风格一致;支持跨进程 `--resume`/`--append`,`sqlite_repo.py` 本身未实现 |
+| `adapters/storage/file_repo.py` | `RepositoryPort` | **已完成(第8步,2026-10-02)**。与文档原计划的 `sqlite_repo.py` 不同,经与用户确认改为最简单的基于文件(pickle)的持久化方案:每个 Stage 产出序列化为独立文件,存放于 `<output_dir>/linc_work/state/`,与现有 `mmseqs_db`/`diamond_db` 等索引目录风格一致;支持跨进程 `--resume`/`--append`,`sqlite_repo.py` 本身未实现 |
 | `adapters/clustering/union_find_adapter.py` | `ClusteringPort` | Step2 基因组内聚类用 |
 | `adapters/clustering/mcl_adapter.py` | `ClusteringPort` | **已完成**。与用户确认(2026-10-02)不做 `markov_clustering` Python 库 fallback,直接调用用户已安装的系统 `mcl` 命令行(`.abc` 格式输入,`-I` 指定 inflation) |
 
@@ -354,7 +354,7 @@ class Pipeline:
    / `GlobalJoinStage` 均遵循同一操作模式:先 `build_index` 得到可复用的索引 handle,
    再用该 handle 反复 `search`。`IntraGenomeStage.run()` 为基因组建一次索引,存入
    `GenomeIntraResult.genome_index`,供 `GlobalJoinStage` 直接取用,不重新建库。
-3. **持久化工作目录**: 运行期间维护一个不自动清理的工作目录(如 `output/.linc_work/`)
+3. **持久化工作目录**: 运行期间维护一个不自动清理的工作目录(如 `output/linc_work/`)
    保存所有基因组的 mmseqs DB 文件,贴合 LINC 本身的断点续跑/增量添加数据的定位,
    避免过程文件被提前清理导致无法复用。
 4. **`GlobalJoinStage` 批处理粒度**: 按 Order-D 顺序逐个基因组处理;对每个基因组,
@@ -390,7 +390,7 @@ class Pipeline:
 以上三处修复后,经用户在单线程(`--threads 1`)及多线程(默认全部核心)场景下各重跑两次
 验证,`join_summary.json` 的聚合指标与全部簇明细均完全一致,非确定性问题已彻底解决。
 
-#### 持久化工作目录的文件组织(`output/.linc_work/<backend>_db/`)
+#### 持久化工作目录的文件组织(`output/linc_work/<backend>_db/`)
 
 `build_index`/`search` 两步原语约定的持久化目录结构(mmseqs/diamond 一致):
 
@@ -578,9 +578,9 @@ def run(
 > `--backend` 已按用户要求重命名为 `--aligner`, 默认值由 `mock` 改为 `mmseqs`,
 > 取值收窄为 `mmseqs|diamond`(`MockAligner` 保留仅供测试内部构造夹具使用, 不再
 > 作为 CLI 可选项暴露)。
-> `--aligner mmseqs|diamond` 时,`work_dir` 固定为 `<output_dir>/.linc_work/<aligner>_db/`,
+> `--aligner mmseqs|diamond` 时,`work_dir` 固定为 `<output_dir>/linc_work/<aligner>_db/`,
 > 随 `-o` 参数变化,运行期间不自动清理(贴合断点续跑/增量添加数据的定位); 持久化
-> 状态(`FileRepository`)存放于 `<output_dir>/.linc_work/state/`。
+> 状态(`FileRepository`)存放于 `<output_dir>/linc_work/state/`。
 
 ---
 

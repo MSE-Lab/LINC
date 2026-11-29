@@ -70,7 +70,7 @@ class AlignerPort(Protocol):
         用于 `--resume` 场景(第二轮漏洞5, 2026-10-03 与用户确认): state pkl
         中持久化的 `GenomeIntraResult.genome_index` 只是一个不透明 handle
         (如 mmseqs/diamond 的 DB 路径字符串), 若用户手动删除了
-        `.linc_work/mmseqs_db` 等索引目录而 state 还在, 直接复用该 handle
+        `linc_work/mmseqs_db` 等索引目录而 state 还在, 直接复用该 handle
         发起 `search` 会在比对工具子进程层面崩溃、报错不友好。调用方
         (`Pipeline.resume`)应在复用任何 `genome_index` 之前先调用本方法
         校验, 不可用时及早给出清晰的错误提示而非让子进程崩溃。
@@ -83,7 +83,7 @@ class AlignerPort(Protocol):
         result.tsv 等)落盘到 `<index_dir>/search_<tag>/` 后, 其结果已被
         调用方解析并转存进内存/state对象(`pairwise_hits`/`IncrementalResult`/
         `CompleteSSN`), 中间文件本身不再被任何后续步骤读取, 调用方应在
-        消费完 `search()` 的返回值后立即调用本方法清理, 避免 `.linc_work`
+        消费完 `search()` 的返回值后立即调用本方法清理, 避免 `linc_work`
         无限累积。`index`/`tag` 需与对应的 `search()` 调用完全一致, 以便
         实现定位到同一个中间目录。索引本身(`build_index` 产物)不受影响,
         不会被本方法删除。

@@ -6,8 +6,8 @@ save/load 方法(而非早期版本里粗粒度的 checkpoint/global_library/ssn
 使 `Pipeline` 在每个 Stage 跑完后可以直接、类型安全地做存取。
 
 第8步(2026-10-02, 持久化存储 + Checkpoint/Resume + --append)与用户确认:
-不采用 sqlite, 改用基于文件(pickle)的持久化, 数据统一存放在 `.linc_work/
-state/` 下(与现有 `.linc_work/mmseqs_db` 等索引目录风格一致)。为支持
+不采用 sqlite, 改用基于文件(pickle)的持久化, 数据统一存放在 `linc_work/
+state/` 下(与现有 `linc_work/mmseqs_db` 等索引目录风格一致)。为支持
 `--resume`/`--append` 的核验逻辑, 本接口新增:
 - `has_*()` 系列: 精确判断某个 Stage 的产出是否已被持久化保存过(不能仅靠
   `load_*()` 返回空集合/None 来判断, 因为空结果本身也可能是合法产出);

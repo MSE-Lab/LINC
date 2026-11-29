@@ -399,7 +399,7 @@ def test_run_exits_with_error_when_output_dir_already_locked(tmp_path):
     _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV")])
     output_dir = tmp_path / "out"
 
-    work_dir = output_dir / ".linc_work"
+    work_dir = output_dir / "linc_work"
     work_dir.mkdir(parents=True)
     lock_path = work_dir / "pipeline.lock"
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
@@ -729,7 +729,7 @@ def test_run_resume_with_legacy_basename_only_signature_still_works(tmp_path):
 
     # 手动把已持久化的签名改写为旧版格式(纯 basename 字符串列表)。
     from linc.adapters.storage.file_repo import FileRepository
-    state_dir = os.path.join(str(output_dir), ".linc_work", "state")
+    state_dir = os.path.join(str(output_dir), "linc_work", "state")
     repo = FileRepository(state_dir)
     repo.save_input_signature(["genome01.faa"])
 
@@ -789,7 +789,7 @@ def test_run_append_without_complete_prior_state_exits_with_error(tmp_path):
     assert first.exit_code == 0
 
     # 人为破坏一个 Stage 的历史产出, 模拟"上次运行未完整结束"
-    families_path = output_dir / ".linc_work" / "state" / "families.pkl"
+    families_path = output_dir / "linc_work" / "state" / "families.pkl"
     assert families_path.exists()
     families_path.unlink()
 
@@ -1063,7 +1063,7 @@ def test_run_with_force_but_without_resume_on_existing_state_is_still_rejected(t
 
 def test_run_rejects_when_only_input_signature_remains(tmp_path):
     input_dir, output_dir = _first_run(tmp_path)
-    state_dir = output_dir / ".linc_work" / "state"
+    state_dir = output_dir / "linc_work" / "state"
     for name in ("genomes", "intra_results", "join_result", "complete_ssn", "families"):
         (state_dir / f"{name}.pkl").unlink()
     assert (state_dir / "input_signature.pkl").exists()
@@ -1076,7 +1076,7 @@ def test_run_rejects_when_only_input_signature_remains(tmp_path):
 
 def test_run_rejects_when_only_a_stage_output_remains(tmp_path):
     input_dir, output_dir = _first_run(tmp_path)
-    state_dir = output_dir / ".linc_work" / "state"
+    state_dir = output_dir / "linc_work" / "state"
     (state_dir / "input_signature.pkl").unlink()
 
     result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
@@ -1090,8 +1090,8 @@ def test_run_on_output_dir_without_prior_state_runs_normally(tmp_path):
     input_dir.mkdir()
     _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV")])
     output_dir = tmp_path / "out"
-    # -o 目录已存在、甚至已有 .linc_work, 但没有任何 state 产出: 视为全新运行。
-    (output_dir / ".linc_work").mkdir(parents=True)
+    # -o 目录已存在、甚至已有 linc_work, 但没有任何 state 产出: 视为全新运行。
+    (output_dir / "linc_work").mkdir(parents=True)
 
     result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
 

@@ -28,7 +28,7 @@ def _make_genome(genome_id: str, source_name: str, n_genes: int = 2) -> Genome:
 
 
 def _save_minimal_state(out_dir, genomes=None, families=None, ssn=None, config=None):
-    repo = FileRepository(str(out_dir / ".linc_work" / "state"))
+    repo = FileRepository(str(out_dir / "linc_work" / "state"))
     repo.save_genomes(genomes if genomes is not None else {})
     repo.save_families(families if families is not None else [])
     if ssn is not None:
@@ -54,7 +54,7 @@ def test_missing_state_dir_raises(tmp_path):
 def test_missing_required_files_raises(tmp_path):
     out = tmp_path / "out"
     # 只有空的 state 目录, 没有任何必需文件。
-    (out / ".linc_work" / "state").mkdir(parents=True)
+    (out / "linc_work" / "state").mkdir(parents=True)
     with pytest.raises(ReportInputError, match="缺少必需文件"):
         load_state(str(out))
 
@@ -103,7 +103,7 @@ def test_load_state_without_optional_files_still_succeeds(tmp_path):
 
 def test_schema_version_mismatch_raises(tmp_path):
     out = tmp_path / "out"
-    state_dir = out / ".linc_work" / "state"
+    state_dir = out / "linc_work" / "state"
     _write_wrong_schema_genomes(state_dir)
     # families.pkl 也要存在, 否则会先触发"缺少必需文件"而非 schema 错误。
     repo = FileRepository(str(state_dir))

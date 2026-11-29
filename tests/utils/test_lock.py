@@ -11,10 +11,10 @@ from linc.utils.lock import PipelineLockedError, acquire_pipeline_lock
 
 
 def test_acquire_lock_creates_lock_file_under_linc_work(tmp_path):
-    """获取锁应在 `<output_dir>/.linc_work/pipeline.lock` 创建锁文件。"""
+    """获取锁应在 `<output_dir>/linc_work/pipeline.lock` 创建锁文件。"""
     output_dir = str(tmp_path / "out")
     with acquire_pipeline_lock(output_dir):
-        lock_path = os.path.join(output_dir, ".linc_work", "pipeline.lock")
+        lock_path = os.path.join(output_dir, "linc_work", "pipeline.lock")
         assert os.path.exists(lock_path)
 
 
@@ -34,7 +34,7 @@ def test_acquire_lock_raises_when_already_held_by_another_fd(tmp_path):
     应立即抛出 `PipelineLockedError`, 而不是阻塞等待。
     """
     output_dir = str(tmp_path / "out")
-    work_dir = os.path.join(output_dir, ".linc_work")
+    work_dir = os.path.join(output_dir, "linc_work")
     os.makedirs(work_dir, exist_ok=True)
     lock_path = os.path.join(work_dir, "pipeline.lock")
 

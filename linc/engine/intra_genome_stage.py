@@ -92,7 +92,7 @@ class IntraGenomeStage:
         self._edge_completion_mode = edge_completion_mode
         # 数据管理优化第3项(2026-10-03 与用户确认): search() 落盘的中间文件
         # (search_intra_self/) 结果已转存进 pairwise_hits, 默认用完即删,
-        # 避免 .linc_work 无限累积; 设为 False 可保留以便调试。
+        # 避免 linc_work 无限累积; 设为 False 可保留以便调试。
         self._cleanup_intermediate = cleanup_intermediate
 
     def run(self, genome: Genome) -> GenomeIntraResult:

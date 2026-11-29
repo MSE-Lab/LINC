@@ -75,7 +75,7 @@ def _build_clustering(output_dir: str):
     聚类实现(与 `_build_aligner` 同样的理由: MCLClustering 要求本机已安装
     系统级 `mcl`, 单测环境不应该强依赖该外部二进制, 2026-10-02)。
     """
-    mcl_work_dir = os.path.join(output_dir, ".linc_work", "mcl")
+    mcl_work_dir = os.path.join(output_dir, "linc_work", "mcl")
     return MCLClustering(MCLConfig(work_dir=mcl_work_dir))
 
 
@@ -88,10 +88,10 @@ def _build_aligner(aligner_backend: str, threads: int, output_dir: str, evalue: 
     CLI 后门参数)。取值非法时返回 None, 由调用方负责报错退出。
     """
     if aligner_backend == "mmseqs":
-        work_dir = os.path.join(output_dir, ".linc_work", "mmseqs_db")
+        work_dir = os.path.join(output_dir, "linc_work", "mmseqs_db")
         return MMseqsAligner(MMseqsConfig(threads=threads, work_dir=work_dir, evalue=evalue))
     if aligner_backend == "diamond":
-        work_dir = os.path.join(output_dir, ".linc_work", "diamond_db")
+        work_dir = os.path.join(output_dir, "linc_work", "diamond_db")
         return DiamondAligner(DiamondConfig(threads=threads, work_dir=work_dir, evalue=evalue))
     return None
 
@@ -563,7 +563,7 @@ def run(
             raise typer.Exit(code=1)
         logger.info("比对后端: %s", aligner_backend)
 
-        state_dir = os.path.join(output_dir, ".linc_work", "state")
+        state_dir = os.path.join(output_dir, "linc_work", "state")
         repository = FileRepository(state_dir)
 
         # 代码深度检查问题3(2026-11-26 与用户确认): 先处理上次 --append 崩溃遗留的
@@ -576,14 +576,14 @@ def run(
             raise typer.Exit(code=1)
 
         # 代码深度检查问题1(2026-11-26 与用户确认): -o 下已有历史状态、又不带
-        # --resume/-a 时拒绝运行。否则会逐 Stage 覆盖旧产出, 并复用 .linc_work 下
+        # --resume/-a 时拒绝运行。否则会逐 Stage 覆盖旧产出, 并复用 linc_work 下
         # 旧批次的比对索引; 中途崩溃还会留下新旧混杂的状态。--force 语义不变
         # (仅在 --resume/-a 时生效), 想从头重跑请清理 -o 或换新目录。
         if not resume and append_dir is None:
             existing_state = _detect_existing_state(repository)
             if existing_state:
                 typer.secho(
-                    f"-o {output_dir} 下已存在历史运行状态(.linc_work/state: "
+                    f"-o {output_dir} 下已存在历史运行状态(linc_work/state: "
                     f"{', '.join(existing_state)}), 但本次未指定 --resume 或 -a/--append。"
                     "为避免覆盖旧结果或复用旧批次的比对索引, 已中止运行。"
                     "请选择: (1) 加 --resume 续跑上次运行; (2) 加 -a/--append 追加新基因组; "
@@ -600,7 +600,7 @@ def run(
                 raise typer.Exit(code=1)
             if historical_signature is None:
                 typer.secho(
-                    f"-o {output_dir} 下未找到历史运行记录(.linc_work/state), "
+                    f"-o {output_dir} 下未找到历史运行记录(linc_work/state), "
                     "--resume/-a 需要先有一次 `linc run` 的历史运行。",
                     fg=typer.colors.RED, err=True,
                 )
@@ -797,7 +797,7 @@ def run(
 def pan(
     output_dir: str = typer.Option(
         "output", "-o", "--output-dir",
-        help="Path to the `linc run -o` output directory (contains .linc_work/state).",
+        help="Path to the `linc run -o` output directory (contains linc_work/state).",
     ),
     report_dir: Optional[str] = typer.Option(
         None, "--report-dir",

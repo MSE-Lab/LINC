@@ -21,13 +21,13 @@ class PipelineLockedError(RuntimeError):
 
 @contextmanager
 def acquire_pipeline_lock(output_dir: str) -> Iterator[None]:
-    """在 `<output_dir>/.linc_work/pipeline.lock` 上获取非阻塞独占锁。
+    """在 `<output_dir>/linc_work/pipeline.lock` 上获取非阻塞独占锁。
 
     整个 pipeline 执行过程(run/resume/append)应持有该锁直到命令结束,
     正常或异常退出都会在 `with` 块结束时自动释放。若锁已被占用,
     立即抛出 `PipelineLockedError`, 不阻塞等待。
     """
-    work_dir = os.path.join(output_dir, ".linc_work")
+    work_dir = os.path.join(output_dir, "linc_work")
     os.makedirs(work_dir, exist_ok=True)
     lock_path = os.path.join(work_dir, "pipeline.lock")
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR)
@@ -37,7 +37,7 @@ def acquire_pipeline_lock(output_dir: str) -> Iterator[None]:
         except OSError as exc:
             raise PipelineLockedError(
                 f"输出目录 {output_dir} 当前已被另一个正在运行的 linc 进程"
-                "占用(无法获取 .linc_work/pipeline.lock 的独占锁), 请等待"
+                "占用(无法获取 linc_work/pipeline.lock 的独占锁), 请等待"
                 "该进程结束后重试, 不支持并发对同一 -o 目录执行 pipeline。"
             ) from exc
         yield

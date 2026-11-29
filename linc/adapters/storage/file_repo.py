@@ -2,8 +2,8 @@
 
 设计依据: 第8步(2026-10-02, 持久化存储 + Checkpoint/Resume + --append)
 与用户确认: 不采用 sqlite, 改用最简单的文件持久化方案——把每个 Stage 的
-产出对象用 pickle 序列化, 统一存放在 `<output_dir>/.linc_work/state/` 下,
-与现有 `.linc_work/mmseqs_db`/`diamond_db` 等索引目录的持久化风格保持一致。
+产出对象用 pickle 序列化, 统一存放在 `<output_dir>/linc_work/state/` 下,
+与现有 `linc_work/mmseqs_db`/`diamond_db` 等索引目录的持久化风格保持一致。
 
 这些对象只是程序内部中间状态, 不要求人类可读, 因此选用 pickle(而非 json)
 以避免为 dataclass/Set 等结构额外编写编解码器。
@@ -14,7 +14,7 @@
 磁盘占用, 所有状态文件统一改为 gzip 压缩写入(序列/比对结果等高重复度文本
 数据压缩比通常可达 3-4 倍), 不改变任何读取逻辑或数据结构本身。读取时优先
 按 gzip 解压, 若文件是本次改动之前写入的旧版非压缩 pickle 文件, 自动回退为
-直接 pickle 读取, 保持向后兼容(不强制用户手动迁移已有的 `.linc_work/state/`)。
+直接 pickle 读取, 保持向后兼容(不强制用户手动迁移已有的 `linc_work/state/`)。
 
 多文件原子批量提交(2026-11-26, 代码深度检查问题3, 与用户确认): `--append`
 需要一次性更新 genomes/intra_results/join_result/complete_ssn/families/config
@@ -92,7 +92,7 @@ class FileRepository:
     }
 
     def __init__(self, work_dir: str) -> None:
-        """`work_dir` 通常为 `<output_dir>/.linc_work/state`。"""
+        """`work_dir` 通常为 `<output_dir>/linc_work/state`。"""
         self._state_dir = work_dir
         os.makedirs(self._state_dir, exist_ok=True)
         self._append_history_path = os.path.join(self._state_dir, "append_history.jsonl")
@@ -201,7 +201,7 @@ class FileRepository:
             except Exception as exc:  # noqa: BLE001
                 raise StateCorruptedError(
                     f"批量提交标记文件损坏, 无法判断上次提交的范围: {marker_path}; "
-                    f"请检查 .linc_work/state/ 目录, 不要直接删除后重跑。"
+                    f"请检查 linc_work/state/ 目录, 不要直接删除后重跑。"
                 ) from exc
             logger.warning("检测到上次未完成的批量提交, 正在前滚恢复: keys=%s", keys)
             self._roll_forward([key for key in keys if key in self._FILES])
@@ -232,13 +232,13 @@ class FileRepository:
             except Exception as exc:  # noqa: BLE001 - 任何反序列化失败都视为损坏
                 logger.error("持久化状态文件损坏, 无法反序列化: %s", path, exc_info=True)
                 raise StateCorruptedError(
-                    f"持久化状态文件损坏, 无法反序列化: {path}; 请检查 .linc_work/state/ "
+                    f"持久化状态文件损坏, 无法反序列化: {path}; 请检查 linc_work/state/ "
                     f"目录是否被意外修改/截断, 不建议直接删除后重跑(会丢失已完成的工作)。"
                 ) from exc
         except Exception as exc:  # noqa: BLE001 - 任何反序列化失败都视为损坏
             logger.error("持久化状态文件损坏, 无法反序列化: %s", path, exc_info=True)
             raise StateCorruptedError(
-                f"持久化状态文件损坏, 无法反序列化: {path}; 请检查 .linc_work/state/ "
+                f"持久化状态文件损坏, 无法反序列化: {path}; 请检查 linc_work/state/ "
                 f"目录是否被意外修改/截断, 不建议直接删除后重跑(会丢失已完成的工作)。"
             ) from exc
         return self._unwrap_schema(raw, path)
@@ -258,16 +258,16 @@ class FileRepository:
                 raise SchemaVersionMismatchError(
                     f"持久化状态文件版本不兼容: {path} 的 schema_version={version}, "
                     f"当前代码要求 schema_version={self.SCHEMA_VERSION}; 这通常发生在"
-                    f"代码升级后旧的 .linc_work/state/ 目录未重新生成, 请删除该目录"
+                    f"代码升级后旧的 linc_work/state/ 目录未重新生成, 请删除该目录"
                     f"后重新完整运行(会丢失已完成的进度, 需要重新开始)。"
                 )
             file_run_id = raw.get("__run_id__")
             if file_run_id is not None and file_run_id != self._get_or_create_run_id():
                 raise StateCorruptedError(
                     f"检测到状态文件来自不同运行: {path} 的 run_id={file_run_id}, "
-                    f"与当前 .linc_work/state/ 目录的 run_id={self._run_id} 不一致; "
+                    f"与当前 linc_work/state/ 目录的 run_id={self._run_id} 不一致; "
                     f"这通常意味着 state 目录中的文件被手工替换/从别处拷贝拼接过, "
-                    f"请删除 .linc_work 后重新完整运行, 不要混用不同运行的状态文件。"
+                    f"请删除 linc_work 后重新完整运行, 不要混用不同运行的状态文件。"
                 )
             return raw["payload"]
         logger.warning(

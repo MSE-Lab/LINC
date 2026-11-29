@@ -14,7 +14,7 @@ runner = CliRunner()
 
 
 def _save_state(out_dir):
-    repo = FileRepository(str(out_dir / ".linc_work" / "state"))
+    repo = FileRepository(str(out_dir / "linc_work" / "state"))
     genomes = {}
     for gid, name in (("G00001", "g1"), ("G00002", "g2"), ("G00003", "g3")):
         genes = [Gene(gene_id=f"{gid}|g{i}", genome_id=gid, length=100,
