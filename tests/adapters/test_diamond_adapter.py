@@ -655,3 +655,31 @@ def test_run_diamond_search_timeout_expired_raises_clear_runtime_error(monkeypat
     aligner = DiamondAligner(DiamondConfig(timeout_seconds=5))
     with pytest.raises(RuntimeError, match="执行超时"):
         aligner.align_all_vs_all([_gene("g1", 10), _gene("g2", 10)])
+
+
+def test_default_work_dir_is_none():
+    """代码深度检查问题13(2026-11-29 与用户确认): work_dir 不再有相对路径默认值。"""
+    assert DiamondConfig().work_dir is None
+
+
+def test_build_index_without_work_dir_raises_value_error(monkeypatch, tmp_path):
+    """work_dir 为 None 时 build_index 抛 ValueError, 且不会在 cwd 下悄悄创建目录。"""
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/diamond")
+    monkeypatch.chdir(tmp_path)
+
+    def _should_not_be_called(*args, **kwargs):
+        raise AssertionError("subprocess.run 不应被调用")
+
+    monkeypatch.setattr(subprocess, "run", _should_not_be_called)
+
+    aligner = DiamondAligner()
+    with pytest.raises(ValueError, match="work_dir"):
+        aligner.build_index([_gene("g1|1", 100)], index_id="genome_x")
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_build_index_empty_genes_without_work_dir_returns_none(monkeypatch):
+    """空序列集合没有索引可建, 不需要 work_dir, 仍返回 None。"""
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/diamond")
+    assert DiamondAligner().build_index([]) is None

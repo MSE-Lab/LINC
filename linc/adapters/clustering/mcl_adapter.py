@@ -24,16 +24,17 @@ import networkx as nx
 
 logger = logging.getLogger(__name__)
 
-# 持久化中间文件(.abc 输入/mcl 输出)的默认工作目录,运行期间不自动清理,
-# 与 mmseqs_db/diamond_db 的既有约定保持一致(2026-10-02 与用户确认)。
-_DEFAULT_WORK_DIR = os.path.join("output", ".linc_work", "mcl")
-
 
 @dataclass
 class MCLConfig:
     """mcl_adapter 的可配置参数。"""
 
-    work_dir: str = _DEFAULT_WORK_DIR
+    # 持久化中间文件(.abc 输入/mcl 输出)的存放目录, 运行期间不自动清理, 与 mmseqs_db/
+    # diamond_db 的既有约定保持一致。无默认值(代码深度检查问题13, 2026-11-29 与用户确认):
+    # 相对路径默认值会让直接使用 Python API 的调用在 cwd 下悄悄生成 `output/.linc_work/`、
+    # 与 `-o` 脱钩, 且默认路径下两次独立调用会互相覆盖; 因此必须显式指定,
+    # 为 None 时 cluster()(有边图)与 cleanup() 会抛 ValueError。
+    work_dir: Optional[str] = None
     # subprocess.run 默认无 timeout, 外部工具卡死(极端输入/磁盘满等)会导致
     # 进程永久挂起(工程审查问题8, 2026-10-03 与用户确认)。设为一个较大的
     # 默认值(秒), None 表示不限时, 供极端大数据场景按需调大/关闭。
@@ -62,24 +63,31 @@ class MCLClustering:
     ) -> List[Set[str]]:
         """用外部 mcl 命令对 graph 做聚类, 返回每个簇的节点集合。
 
-        调用方(FamilyRefineStage)负责在调用前过滤掉无边的连通分量(单个
-        孤立节点), 直接作为独立家族处理, 不经过本方法(与用户确认,
-        2026-10-02: mcl 对无边输入没有意义)。这里仍保留一个兜底分支,
-        避免误传空边图时直接崩溃。
+        调用约定(代码深度检查问题12, 2026-11-29 与用户确认, 仅更新文字):
+        调用方(FamilyRefineStage)把所有 size >= `mcl_min_component_size`
+        (默认 5)的连通分量合并成一张图, 只调用本方法一次; size 小于该阈值的
+        小分量(含单个孤立节点)由调用方直接输出为独立家族, 不经过本方法
+        (2026-10-02 与用户确认: mcl 对无边输入没有意义)。传入图中仍可能含
+        多个互不连通的分量, 由 mcl 自身分别处理。
 
-        index_id 用于区分不同连通分量各自的持久化子目录(如
-        "component_1"), 同一 index_id 重跑时覆盖旧结果, 与
-        mmseqs/diamond adapter 的 `search(tag=...)` 风格保持一致。
+        无边图的防御性分支: 若 graph 没有任何边, 直接把每个节点作为单独的
+        簇返回, 不调用 mcl。当前调用方不会传入无边图, 保留它只是为了避免
+        误传时崩溃。
+
+        index_id 为持久化中间文件所在子目录名(`work_dir/index_id/`),
+        当前调用方固定传 "all_components"; 同一 index_id 重跑时会先清空并
+        覆盖旧结果, 与 mmseqs/diamond adapter 的 `search(tag=...)` 风格保持
+        一致。未提供时使用 "default"。
 
         threads(工程审查问题9, 2026-10-03 与用户确认): 若为非 None 且 > 0,
-        追加 mcl 原生的 `-te <threads>` 参数(内部矩阵运算多线程化), 用于
-        配合 `FamilyRefineStage` 把"每个连通分量一次mcl子进程"合并为
-        "全图一次mcl调用"后, 通过 mcl 自身多线程来利用多核(而不是在
-        Python 层自己管理进程池)。
+        追加 mcl 原生的 `-te <threads>` 参数(内部矩阵运算多线程化)。由于
+        调用方是"全图一次 mcl 调用", 多核利用靠 mcl 自身多线程, 而不是在
+        Python 层自己管理进程池。
         """
         if graph.number_of_edges() == 0:
             return [{node} for node in graph.nodes]
 
+        self._require_work_dir()
         index_id = index_id or "default"
         work_dir = os.path.join(self._config.work_dir, index_id)
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -123,7 +131,15 @@ class MCLClustering:
         """
         if not index_id:
             return
+        self._require_work_dir()
         shutil.rmtree(os.path.join(self._config.work_dir, index_id), ignore_errors=True)
+
+    def _require_work_dir(self) -> None:
+        if not self._config.work_dir:
+            raise ValueError(
+                "MCLConfig.work_dir 未设置: 持久化 mcl 中间文件需要显式指定存放目录"
+                "(CLI 会自动设为 <输出目录>/.linc_work/mcl)。"
+            )
 
     @staticmethod
     def _write_abc(graph: nx.Graph, path: str) -> None:

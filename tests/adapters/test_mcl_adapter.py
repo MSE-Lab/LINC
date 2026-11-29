@@ -242,3 +242,35 @@ def test_cluster_with_zero_or_none_threads_omits_te_flag(monkeypatch, tmp_path):
     clustering.cluster(graph, inflation=1.5, index_id="component_b", threads=None)
 
     assert all("-te" not in cmd for cmd in recorded_cmds)
+
+
+def test_default_work_dir_is_none():
+    """代码深度检查问题13(2026-11-29 与用户确认): work_dir 不再有相对路径默认值。"""
+    assert MCLConfig().work_dir is None
+
+
+def test_cluster_without_work_dir_raises_value_error(monkeypatch, tmp_path):
+    """work_dir 为 None 时, 有边图的 cluster 抛 ValueError, 不调用 mcl, 也不在 cwd 下建目录。"""
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mcl")
+    monkeypatch.chdir(tmp_path)
+
+    def _should_not_be_called(*args, **kwargs):
+        raise AssertionError("subprocess.run 不应被调用")
+
+    monkeypatch.setattr(subprocess, "run", _should_not_be_called)
+
+    graph = nx.Graph()
+    graph.add_edge("A", "B", weight=1.0)
+
+    clustering = MCLClustering()
+    with pytest.raises(ValueError, match="work_dir"):
+        clustering.cluster(graph, inflation=1.5, index_id="all_components")
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_cleanup_without_work_dir_raises_value_error(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mcl")
+    clustering = MCLClustering()
+    with pytest.raises(ValueError, match="work_dir"):
+        clustering.cleanup(index_id="all_components")
