@@ -14,6 +14,14 @@
   大家族里会静默截断命中、与"必须全量比对"的设计目标冲突; 因此 `search` 命令
   显式传入 `--max-target-seqs`, 默认 100000, 与 mmseqs 的
   `MMseqsConfig.max_seqs` 口径对齐(2026-11-26 与用户确认, 不提供 CLI 选项)。
+- coverage 口径(代码深度检查问题11, 2026-11-29 与用户确认): 本适配器取 `qcovhsp`/`scovhsp`
+  (单个 HSP 的比对区间长度 / 序列全长, 百分数, 解析时除以 100), mmseqs 取 `qcov`/`tcov`
+  (同样是单条比对区间 / 序列全长, 小数)。diamond 2.x 默认只报告每个 target 的最佳 HSP
+  (`--max-hsps` 默认 1), 旧版(如 0.9.x)默认会为同一对序列报告多个互不包含的 HSP,
+  此时每行的 `qcovhsp` 只是该 HSP 的覆盖度, 与 mmseqs 口径不一致。因此 `search` 命令
+  显式传入 `--max-hsps 1`, 保证新旧版本 diamond 下每对序列只有一条记录, 两个后端的
+  coverage 都是"单条最佳比对的区间覆盖度"。注意: 两个工具选出的最佳局部比对区间
+  本身可能略有差异, bitscore/evalue 也不可跨工具直接比较, 故跨后端结果只能近似可比。
 """
 import hashlib
 import logging
@@ -161,6 +169,8 @@ class DiamondAligner:
             "--outfmt", "6", *_OUTFMT_COLUMNS.split(),
             "-e", str(self._config.evalue),
             "--max-target-seqs", str(self._config.max_target_seqs),
+            # 每对 query/target 只保留一条最佳 HSP, 与 mmseqs 口径对齐(见模块 docstring)。
+            "--max-hsps", "1",
             self._sensitivity_flag(),
             "--quiet",
         ]

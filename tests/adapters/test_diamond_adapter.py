@@ -242,6 +242,15 @@ def test_custom_max_target_seqs_is_passed_to_blastp(monkeypatch):
     assert cmd[cmd.index("--max-target-seqs") + 1] == "500"
 
 
+def test_max_hsps_one_is_passed_to_blastp(monkeypatch):
+    """代码深度检查问题11(2026-11-29 与用户确认): 显式传 --max-hsps 1,
+    使新旧版本 diamond 下每对序列只有一条记录, 与 mmseqs 的 coverage 口径对齐。"""
+    cmd = _capture_blastp_cmd(monkeypatch)
+
+    assert "--max-hsps" in cmd
+    assert cmd[cmd.index("--max-hsps") + 1] == "1"
+
+
 def test_search_with_persistent_index_passes_max_target_seqs(monkeypatch, tmp_path):
     """基于持久化索引的 search() 路径同样应带上 --max-target-seqs。"""
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/diamond")
