@@ -55,7 +55,7 @@ def test_gene_id_format_and_sequential_local_id(tmp_path):
 
 def test_original_header_preserved_on_gene(tmp_path):
     # 核心修复: Gene 必须保留原始 FASTA header(取首 token), 不再因内部
-    # genome_id/local_id 重编码而丢失原始序列 ID(2026-10-03 与用户确认)。
+    # genome_id/local_id 重编码而丢失原始序列 ID。
     file_path = tmp_path / "genomeA.fasta"
     _write_fasta(
         str(file_path),
@@ -70,7 +70,7 @@ def test_original_header_preserved_on_gene(tmp_path):
 
 
 def test_duplicate_original_header_within_genome_raises(tmp_path):
-    # 2026-11-26 与用户确认: 基因组内重复的序列 ID 不再仅 warning, 而是中断。
+    # 基因组内重复的序列 ID 不再仅 warning, 而是中断。
     file_path = tmp_path / "dup.faa"
     _write_fasta(str(file_path), [("same", "MK"), ("same", "MKL")])
 
@@ -186,7 +186,7 @@ def test_gene_length_and_sequence_match_fasta_body(tmp_path):
 
 
 def test_genome_id_is_internal_code_not_filename(tmp_path):
-    # 2026-10-03 与用户确认"方案B": genome_id 不再取自文件名(可能含任意
+    # genome_id 不再取自文件名(可能含任意
     # 字符), 而是内部顺序短编号; 原始文件名保存在 source_file_name。
     file_path = tmp_path / "my_genome_007.faa"
     _write_fasta(str(file_path), [("g", "M")])
@@ -343,7 +343,7 @@ def test_no_conflict_when_filenames_are_distinct(tmp_path):
 
 def test_leading_sequence_before_first_header_is_ignored(tmp_path):
     # 文件开头在第一个 ">" 之前出现的序列行应被忽略, 不计入任何基因,
-    # 也不应与后续正常记录的序列产生拼接(2026-10-02 健壮性修复)。
+    # 也不应与后续正常记录的序列产生拼接。
     file_path = tmp_path / "leading.faa"
     file_path.write_text("MKVLSTRAY\n>g1\nMKV\n", encoding="utf-8")
 
@@ -389,7 +389,7 @@ def test_file_with_only_empty_records_marks_failed(tmp_path):
 
 def test_build_input_signature_returns_sorted_basename_size_mtime_tuples(tmp_path):
     # 签名元素为 (basename, size, mtime) 三元组, 按 basename 排序
-    # (2026-10-03, 第二轮漏洞"签名只比 basename"修复)。
+    #。
     path_b = tmp_path / "b.faa"
     path_a = tmp_path / "a.faa"
     path_b.write_text(">x\nMK\n", encoding="utf-8")
@@ -415,7 +415,7 @@ def test_build_input_signature_changes_when_file_content_and_size_change(tmp_pat
     assert sig_before[0][0] == sig_after[0][0] == "genome01.faa"
 
 
-# ---- 序列内容规范化与校验(代码深度检查问题17, 2026-11-29 与用户确认主方案) ----
+# ---- 序列内容规范化与校验 ----
 
 def test_trailing_star_is_stripped(tmp_path):
     file_path = tmp_path / "star.faa"

@@ -208,7 +208,7 @@ def test_single_genome_cluster_skips_cross_genome_completion():
 
 def test_full_mode_edges_carry_source_target_length():
     """补边产生的 SSNEdge 应携带 source_length/target_length(为未来 MCL
-    权重归一化预留, 2026-10-02 与用户确认), 且与实际 gene_id 对应的长度一致
+    权重归一化预留), 且与实际 gene_id 对应的长度一致
     (而非固定取 query/subject 某一侧)。
     """
     a1 = _gene("A|1", "A", length=100)
@@ -343,7 +343,7 @@ def test_full_mode_uses_persisted_genome_index_not_align_query_vs_subject(monkey
 
 
 def test_full_mode_cleans_up_search_intermediate_by_default(monkeypatch):
-    """数据管理优化第3项(2026-10-03): full 模式下 search() 的中间文件
+    """full 模式下 search() 的中间文件
     结果已转存进 CompleteSSN, 默认(cleanup_intermediate=True)应在消费完
     结果后立即调用 `cleanup_search` 清理, tag/index 需与 search() 一致。
     """
@@ -368,7 +368,7 @@ def test_full_mode_cleans_up_search_intermediate_by_default(monkeypatch):
 
 def test_full_mode_keep_intermediate_skips_cleanup(monkeypatch):
     """`cleanup_intermediate=False` 时不应调用 `cleanup_search`(保留中间
-    文件以便调试, 2026-10-03 与用户确认)。
+    文件以便调试)。
     """
     genomes, intra_results, incremental_result = _build_two_genome_fixture()
     intra_results["B"].genome_index = list(genomes["B"].genes)
@@ -393,7 +393,7 @@ def test_full_mode_keep_intermediate_skips_cleanup(monkeypatch):
 
 def test_full_mode_cross_genome_calls_independent_of_cluster_count(monkeypatch):
     """多个全局簇共享同一对基因组时, 跨基因组比对调用次数应只取决于
-    "基因组对数量", 与簇数量无关(性能修复验证, 2026-10-02)。
+    "基因组对数量", 与簇数量无关。
     """
     a1, a2 = _gene("A|1", "A"), _gene("A|2", "A")
     a3, a4 = _gene("A|3", "A"), _gene("A|4", "A")
@@ -483,7 +483,7 @@ def test_inactive_global_clusters_are_skipped():
 
 
 def test_representative_member_mode_filters_weak_reused_edges():
-    """第二轮漏洞2回归测试: representative_member 模式下复用
+    """representative_member 模式下复用
     `pairwise_hits` 补代表-成员边时, 若某条 hit 的 identity 低于 cutoff_i,
     不应被补成边(与 GlobalJoinStage 统一走 passes_inclusion_cutoff() 的
     判据口径保持一致)。
@@ -509,7 +509,7 @@ def test_representative_member_mode_filters_weak_reused_edges():
 
 
 def test_full_mode_filters_weak_member_member_reused_edges():
-    """第二轮漏洞2回归测试: full 模式下成员-成员复用边同样需要过滤弱边。"""
+    """full 模式下成员-成员复用边同样需要过滤弱边。"""
     genomes, intra_results, incremental_result = _build_two_genome_fixture()
     intra_results["A"].pairwise_hits = [
         _hit("A|1", "A|2", identity=0.9, coverage=0.9),
@@ -534,7 +534,7 @@ def test_full_mode_filters_weak_member_member_reused_edges():
 
 
 def test_full_mode_filters_weak_cross_genome_new_search_edges():
-    """第二轮漏洞2回归测试: full 模式下跨基因组新发起比对产生的边同样需要
+    """full 模式下跨基因组新发起比对产生的边同样需要
     过滤弱边, 不能只按 evalue(mmseqs 搜索命中阈值)就纳入 SSN。
 
     注意: `_build_two_genome_fixture()` 的 `incremental_result.ssn_edges`
@@ -559,7 +559,7 @@ def test_full_mode_filters_weak_cross_genome_new_search_edges():
 
 
 def test_full_mode_fills_same_genome_cross_local_cluster_gap(monkeypatch):
-    """第二轮漏洞1回归测试: 同一基因组、不同局部簇、但被全局合并进同一个
+    """同一基因组、不同局部簇、但被全局合并进同一个
     全局簇的两个基因, 其 SSN 边应被补齐(直接复用已有 pairwise_hits, 不
     触发任何新比对调用)。
     """
@@ -624,7 +624,7 @@ def test_full_mode_fills_same_genome_cross_local_cluster_gap(monkeypatch):
 
 
 def test_full_mode_merges_multiple_source_genomes_sharing_same_target(monkeypatch):
-    """性能修复回归测试(2026-10-03 与用户确认): 多个不同的 source 基因组
+    """性能修复回归测试: 多个不同的 source 基因组
     若都需要查询同一个 target 基因组, 应只触发一次 search 调用(而不是
     按基因组对各自调用), 把调用次数从 O(基因组对数) 进一步降到
     O(作为target出现过的基因组数)。
@@ -695,7 +695,7 @@ def test_full_mode_merges_multiple_source_genomes_sharing_same_target(monkeypatc
 
 
 # ---------------------------------------------------------------------------
-# 接触判据/纳入判据解耦设计方案(2026-10-04): touching_map 驱动的扩搜索范围
+# 接触判据/纳入判据解耦设计方案: touching_map 驱动的扩搜索范围
 # + 去掉同簇过滤 相关单测。
 # ---------------------------------------------------------------------------
 
@@ -846,7 +846,7 @@ def _asymmetric_intra(local_clusters, pairwise_hits, genome_id="A"):
 
 
 def test_known_intra_edge_uses_best_hit_for_asymmetric_pair():
-    # 代码深度检查问题9(2026-11-29 与用户确认): 同一对基因 A->B 与 B->A 数值不一致
+    # 同一对基因 A->B 与 B->A 数值不一致
     # 时, SSN 边取"最佳 hit"(identity 最大), 而不是 pairwise_hits 里先出现的那条;
     # 且与 hit 在列表中的先后顺序无关。
     weak = _hit("A|1", "A|2", identity=0.6, coverage=0.6, bitscore=60.0)

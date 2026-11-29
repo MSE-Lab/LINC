@@ -94,7 +94,7 @@ def test_ssn_edge_length_fields_default_to_zero_and_can_be_set():
     edge_default = SSNEdge(source="g1|1", target="g2|1", identity=0.8, coverage=0.5)
     assert edge_default.source_length == 0
     assert edge_default.target_length == 0
-    # 显式设置, 为未来 MCL 权重归一化预留(2026-10-02 与用户确认)
+    # 显式设置, 为未来 MCL 权重归一化预留
     edge = SSNEdge(
         source="g1|1", target="g2|1", identity=0.8, coverage=0.5,
         source_length=120, target_length=150,

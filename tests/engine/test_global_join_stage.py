@@ -52,7 +52,7 @@ def _stage(
 
 
 def test_initial_cluster_counter_is_respected_for_new_cluster_ids():
-    # 2026-10-02 第8步(--append): initial_cluster_counter 传入非0值时,
+    # --append: initial_cluster_counter 传入非0值时,
     # 本次运行产生的新 cluster_id 应从该值接续, 不从0重新开始。
     g1 = _gene("g1", 1)
     genome, intra = _make_genome_and_intra("g1", [g1], [g1.gene_id])
@@ -68,7 +68,7 @@ def test_initial_cluster_counter_is_respected_for_new_cluster_ids():
 
 
 def test_initial_global_lib_is_extended_not_replaced():
-    # 2026-10-02 第8步(--append): 传入历史 initial_global_lib 时, 新基因组
+    # --append: 传入历史 initial_global_lib 时, 新基因组
     # 应在该历史库基础上继续并入, 而不是从空库重新开始(历史簇应保留)。
     from linc.core.entities import GlobalRepresentativeLibrary
 
@@ -92,7 +92,7 @@ def test_initial_global_lib_is_extended_not_replaced():
 
 
 def test_cleans_up_search_intermediate_by_default(monkeypatch):
-    """数据管理优化第3项(2026-10-03): search() 的中间文件(search_join/)
+    """search() 的中间文件(search_join/)
     结果已转存进 IncrementalResult, 默认(cleanup_intermediate=True)应在
     消费完结果后立即调用 `cleanup_search` 清理, index/tag 需与 search()
     一致。第一个基因组处理时全局库为空、不会发起 search, 第二个基因组
@@ -122,7 +122,7 @@ def test_cleans_up_search_intermediate_by_default(monkeypatch):
 
 def test_keep_intermediate_skips_cleanup(monkeypatch):
     """`cleanup_intermediate=False` 时不应调用 `cleanup_search`(保留中间
-    文件以便调试, 2026-10-03 与用户确认)。
+    文件以便调试)。
     """
     a = _gene("g1", 1, length=100)
     b = _gene("g2", 1, length=10)
@@ -191,8 +191,8 @@ def test_second_genome_cutoff_ii_hit_reuses_existing_representative():
     assert result.n_representatives_final == 1   # g2 的代表未新增, 沿用 g1 的代表
     # SSN 边应记录这次高置信命中
     assert len(result.ssn_edges) == 1
-    # 边应携带 source_length/target_length(为未来 MCL 权重归一化预留,
-    # 2026-10-02 与用户确认), MockAligner 按 Gene.length 填充, 两基因长度均为100。
+    # 边应携带 source_length/target_length(为未来 MCL 权重归一化预留),
+    # MockAligner 按 Gene.length 填充, 两基因长度均为100。
     [edge] = result.ssn_edges
     assert edge.source_length == 100
     assert edge.target_length == 100
@@ -321,7 +321,7 @@ def test_cov_mode_query_only_ignores_low_subject_coverage():
     # 在该模式下"是否纳入SSN"的 inclusion 过滤应通过(与 cov_mode=0 双向
     # 模式的结果不同), 故两个基因仍会落入同一个簇(n_clusters_final==1)。
     #
-    # 但第二轮漏洞3修复(2026-10-03, 与用户确认)后, "高置信(cutoff_ii)"
+    # 但"高置信(cutoff_ii)"
     # 判定统一改用双向 coverage(= min(query_cover, subject_cover))与
     # cutoff_c 比较, 不受 cov_mode 影响——这里双向 coverage=0.1<cutoff_c=0.5,
     # 不达标, 不会被误判为高置信, 所以应新增代表而非只做 member
@@ -346,7 +346,7 @@ def test_cov_mode_query_only_ignores_low_subject_coverage():
 
 
 def test_cutoff_ii_high_identity_but_low_coverage_adds_new_representative():
-    # 第二轮漏洞3回归测试: 路径②(单簇命中) identity >= cutoff_ii, 但双向
+    # 路径②(单簇命中) identity >= cutoff_ii, 但双向
     # coverage(query/subject 中较小者)低于 cutoff_c(碎片匹配)。
     #
     # 用 cov_mode=2(仅看 query_cover)让该命中先通过"是否纳入SSN"的
@@ -377,7 +377,7 @@ def test_cutoff_ii_high_identity_but_low_coverage_adds_new_representative():
 
 
 def test_cutoff_ii_merge_path_high_identity_but_low_coverage_adds_representative():
-    # 第二轮漏洞3回归测试: 路径③(跨簇命中, >=2簇) 同样的高置信判定修复,
+    # 路径③(跨簇命中, >=2簇) 同样的高置信判定,
     # 用法同上(cov_mode=2 让命中先通过 inclusion 过滤, 但双向 coverage 不
     # 达标), 所有命中都不应被判定为 any_cutoff_ii, 新代表应被新增
     # (merge_clusters 带 new_representative)。
@@ -436,7 +436,7 @@ def test_max_per_cluster_caps_single_cluster_path_representatives():
 
 
 # ---------------------------------------------------------------------------
-# 接触判据/纳入判据解耦设计方案(2026-10-04): touching_map 相关单测。
+# 接触判据/纳入判据解耦设计方案: touching_map 相关单测。
 # ---------------------------------------------------------------------------
 
 def test_touching_map_records_weak_hit_even_when_inclusion_cutoff_fails():
@@ -514,7 +514,7 @@ def test_touch_evalue_none_also_marks_strong_hits_as_touching():
 
 
 # ---------------------------------------------------------------------------
-# 代码深度检查问题8(2026-11-29 与用户确认): initial_touching_map 接续与重映射。
+# initial_touching_map 接续与重映射。
 # ---------------------------------------------------------------------------
 
 def _historical_lib_with_two_clusters():

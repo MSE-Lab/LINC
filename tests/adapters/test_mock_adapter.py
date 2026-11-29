@@ -108,8 +108,7 @@ def test_search_result_matches_align_query_vs_subject():
 
 
 def test_cleanup_search_is_noop_since_no_intermediate_files_are_written():
-    """Mock 场景不落盘任何中间文件, `cleanup_search()` 应为空操作
-    (数据管理优化第3项, 2026-10-03 与用户确认)。"""
+    """Mock 场景不落盘任何中间文件, `cleanup_search()` 应为空操作。"""
     aligner = MockAligner()
     index = aligner.build_index([_gene("s1", 10)])
     # 不应抛出任何异常。

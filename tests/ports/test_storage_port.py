@@ -1,6 +1,6 @@
 """RepositoryPort 结构化子类型测试。
 
-2026-10-02 第5步(pipeline打通)与用户确认重新设计: 接口按 engine/ 五个
+接口设计: 按 engine/ 五个
 Stage 的实际产出类型逐一对应提供 save/load 方法(取代早期版本里粗粒度的
 checkpoint/global_library/ssn_edges)。
 """

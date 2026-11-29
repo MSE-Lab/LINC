@@ -21,8 +21,7 @@ class _OneClusterPerComponent:
     真正的 MCL 细分), 用于验证"连通分量拆分 -> 调用 cluster() -> 汇总"这
     条主干逻辑, 不依赖真实 MCL 效果。
 
-    工程审查问题9(2026-10-03 与用户确认)把"每个连通分量一次cluster()
-    调用"合并为"全图一次cluster()调用"后, 本假实现必须按连通分量分别
+    由于改为"全图一次cluster()调用"(而非每个连通分量一次), 本假实现必须按连通分量分别
     返回簇(而不是盲目把传入的全部节点合并成一个簇), 才能在"传入的图
     可能包含多个不连通分量"的新调用方式下正确模拟真实 mcl 的行为
     (mcl 对不连通的子图天然不会产生交叉簇)。
@@ -196,7 +195,7 @@ def test_empty_complete_ssn_produces_no_families():
 
 
 def test_gene_with_zero_edges_anywhere_is_not_silently_dropped():
-    """2026-10-02 修复: 若某基因在 CompleteSSN.edges 中完全不出现(局部
+    """若某基因在 CompleteSSN.edges 中完全不出现(局部
     孤儿+全局也未找到任何可连代表), 传入 all_gene_ids 后应被显式补成
     size=1 的独立家族, 而不是在 nx.connected_components() 中彻底消失。
     """
@@ -241,7 +240,7 @@ def test_multiple_isolated_genes_each_become_own_size_one_family():
 
 class _IncompletePartitionClustering:
     """假 ClusteringPort: 模拟 mcl 异常返回不完整分区(丢失其中一个节点),
-    用于验证工程审查问题5的兜底补齐逻辑(2026-10-03 与用户确认)。"""
+    用于验证兜底补齐逻辑。"""
 
     def cluster(self, graph: nx.Graph, **params) -> List[Set[str]]:
         nodes = sorted(graph.nodes)
@@ -253,7 +252,7 @@ class _IncompletePartitionClustering:
 
 
 def test_incomplete_mcl_partition_missing_genes_are_backfilled_as_singletons(caplog):
-    """工程审查问题5(2026-10-03 与用户确认): 若 mcl 对某连通分量返回的
+    """若 mcl 对某连通分量返回的
     分区未覆盖全部节点(工具异常/退化输入等), 缺失的基因应被各自补回为
     size=1 的独立家族, 而不是静默从最终结果中消失; 同时应打印 warning
     日志便于事后排查。
@@ -275,7 +274,7 @@ def test_incomplete_mcl_partition_missing_genes_are_backfilled_as_singletons(cap
 
 class _CountingClustering:
     """假 ClusteringPort: 记录 cluster() 被调用的次数及每次传入的参数,
-    用于验证工程审查问题9(2026-10-03 与用户确认)的"全图一次调用"优化:
+    用于验证"全图一次调用"优化:
     无论图里有多少个连通分量, cluster() 都应只被调用1次(而非N次)。"""
 
     def __init__(self) -> None:
@@ -292,7 +291,7 @@ class _CountingClustering:
 
 
 def test_multiple_components_trigger_only_one_cluster_call():
-    """工程审查问题9(2026-10-03 与用户确认): 把"每个连通分量一次cluster()
+    """把"每个连通分量一次cluster()
     调用"合并为"全图一次调用", 调用次数应从 O(分量数) 降到 O(1), 即使有
     3个独立的非孤立连通分量, 也应只触发1次 cluster() 调用; 且每个分量
     仍各自保有独立的 component_id(与改造前语义一致)。"""
@@ -315,7 +314,7 @@ def test_multiple_components_trigger_only_one_cluster_call():
 
 
 def test_threads_param_is_passed_through_to_cluster_call():
-    """工程审查问题9(2026-10-03 与用户确认): FamilyRefineStage 的
+    """FamilyRefineStage 的
     `threads` 构造参数应原样传给 cluster(threads=...), 供
     MCLClustering 转换为 mcl 的 `-te` 参数。"""
     complete_ssn = CompleteSSN(edges={_edge("A", "B")})
@@ -439,7 +438,7 @@ def test_min_component_size_one_sends_everything_except_nothing_skipped():
 
 
 def test_default_min_component_size_is_five():
-    """默认阈值为 5(与用户确认, 2026-11-25): size=4 跳过, size=5 不跳过。"""
+    """默认阈值为 5: size=4 跳过, size=5 不跳过。"""
     fake_small = _CountingClustering()
     FamilyRefineStage(clustering=fake_small).run(
         CompleteSSN(edges=_chain_edges("A", 4))

@@ -81,7 +81,7 @@ def test_pan_top_families_and_quiet(tmp_path):
 
 
 
-# ---- 与 run 互斥 / 未完成提交 / 不凭空建目录(2026-11-29, 第二轮审查第2条, 与用户确认) ----
+# ---- 与 run 互斥 / 未完成提交 / 不凭空建目录 ----
 
 def test_pan_exits_when_pipeline_lock_is_held(tmp_path):
     from linc.utils.lock import acquire_pipeline_lock

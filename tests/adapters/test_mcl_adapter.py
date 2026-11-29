@@ -102,7 +102,7 @@ def test_cluster_overwrites_previous_results_for_same_index_id(tmp_path, monkeyp
 
 
 def test_cleanup_removes_index_id_work_dir(tmp_path, monkeypatch):
-    """数据管理优化第3项(2026-10-03 与用户确认): `cleanup(index_id=...)`
+    """`cleanup(index_id=...)`
     应删除该 index_id 对应的 `work_dir/index_id/` 中间文件子目录。
     """
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mcl")
@@ -148,7 +148,7 @@ def test_empty_edge_graph_returns_singleton_clusters_without_calling_subprocess(
 
 
 def test_cluster_passes_default_timeout_to_subprocess_run(monkeypatch, tmp_path):
-    """工程审查问题8(2026-10-03 与用户确认): subprocess.run 应携带
+    """subprocess.run 应携带
     MCLConfig.timeout_seconds(默认3600秒), 避免外部工具卡死时进程
     永久挂起。"""
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mcl")
@@ -173,7 +173,7 @@ def test_cluster_passes_default_timeout_to_subprocess_run(monkeypatch, tmp_path)
 
 
 def test_cluster_timeout_expired_raises_clear_runtime_error(monkeypatch, tmp_path):
-    """工程审查问题8(2026-10-03 与用户确认): mcl 命令执行超时时,
+    """mcl 命令执行超时时,
     应被转换为清晰的 RuntimeError, 而不是让 subprocess.TimeoutExpired
     直接向上抛出。"""
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mcl")
@@ -194,7 +194,7 @@ def test_cluster_timeout_expired_raises_clear_runtime_error(monkeypatch, tmp_pat
 
 
 def test_cluster_with_positive_threads_adds_te_flag(monkeypatch, tmp_path):
-    """工程审查问题9(2026-10-03 与用户确认): threads>0 时应在命令中追加
+    """threads>0 时应在命令中追加
     mcl 原生的 `-te <threads>` 参数(内部矩阵运算多线程化), 配合
     FamilyRefineStage 把逐分量调用合并为全图一次调用后利用多核。"""
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mcl")
@@ -245,7 +245,7 @@ def test_cluster_with_zero_or_none_threads_omits_te_flag(monkeypatch, tmp_path):
 
 
 def test_default_work_dir_is_none():
-    """代码深度检查问题13(2026-11-29 与用户确认): work_dir 不再有相对路径默认值。"""
+    """work_dir 不再有相对路径默认值。"""
     assert MCLConfig().work_dir is None
 
 

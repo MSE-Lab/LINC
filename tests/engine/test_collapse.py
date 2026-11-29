@@ -126,7 +126,7 @@ def test_local_member_tie_break_is_lexicographic_with_prefix_ids():
 
 
 def test_local_member_anchor_uses_best_hit_identity_for_asymmetric_pairs():
-    # 代码深度检查问题9(2026-11-29 与用户确认): 局部成员依附"最相似"的局部代表时,
+    # 局部成员依附"最相似"的局部代表时,
     # 同一对基因两个方向的 hit 取最佳 hit(identity 较大者), 与 hit 先后顺序无关。
     # X 与 L1 的最佳 identity=0.9(另一方向仅 0.5), 与 L2 为 0.7 => 应依附 L1 的锚点 R1。
     cluster = Cluster(

@@ -128,7 +128,7 @@ def test_divergent_cluster_uses_multi_representative_clustering():
 
 
 def test_high_identity_but_low_coverage_pair_triggers_multi_representative():
-    # 第二轮漏洞3回归测试: a-b-c 两两 identity=0.9(均>=cutoff_ii=0.8), 但
+    # a-b-c 两两 identity=0.9(均>=cutoff_ii=0.8), 但
     # a-c 这一对 coverage 很低(0.1, < cutoff_c=0.5), a-b/b-c 的 coverage
     # 都达标(0.9)。a-c 因 coverage 不达标不会直接连边(仍可经由 b 间接
     # 连通成一个簇), 但代表选取阶段若仍只看"最小 identity"会误判为"整体
@@ -219,7 +219,7 @@ def test_n_representatives_matches_sum_across_clusters():
 def test_pairwise_hits_includes_all_non_self_comparisons_for_ssn_builder_reuse():
     # pairwise_hits 应包含全部非自身比对结果(不论是否通过 cutoff 成簇),
     # 供 SSNBuilderStage 补边阶段直接复用, 避免重复发起比对
-    # (2026-10-02 与用户确认)。
+    #。
     g1, g2, g3 = (_make_gene("g1", i) for i in range(1, 4))
     aligner = MockAligner()
     aligner.set_result(g1.gene_id, g2.gene_id, _result(g1, g2, 0.9))
@@ -239,7 +239,7 @@ def test_pairwise_hits_includes_all_non_self_comparisons_for_ssn_builder_reuse()
 
 
 def test_cleans_up_search_intermediate_by_default(monkeypatch):
-    """数据管理优化第3项(2026-10-03): search() 的中间文件(search_intra_self/)
+    """search() 的中间文件(search_intra_self/)
     结果已转存进 pairwise_hits, 默认(cleanup_intermediate=True)应在消费完
     结果后立即调用 `cleanup_search` 清理, index/tag 需与 search() 一致。
     """
@@ -265,7 +265,7 @@ def test_cleans_up_search_intermediate_by_default(monkeypatch):
 
 def test_keep_intermediate_skips_cleanup(monkeypatch):
     """`cleanup_intermediate=False` 时不应调用 `cleanup_search`(保留中间
-    文件以便调试, 2026-10-03 与用户确认)。
+    文件以便调试)。
     """
     g1, g2 = _make_gene("g1", 1), _make_gene("g1", 2)
     aligner = MockAligner()
@@ -399,7 +399,7 @@ def _asymmetric_hits(a: Gene, b: Gene):
 
 
 def test_representative_selection_uses_best_hit_not_last_written():
-    # 代码深度检查问题9(2026-11-29 与用户确认): 同一对基因两个方向数值不一致时,
+    # 同一对基因两个方向数值不一致时,
     # 代表选取用"最佳 hit"(identity 最大), 而不是后写覆盖。
     # 最佳 hit identity=0.9 >= cutoff_ii => 簇整体均质, 只选 1 个中心代表;
     # 若沿用旧的"后写覆盖"(0.6 < cutoff_ii), 会走多代表逻辑选出 2 个代表。
@@ -452,7 +452,7 @@ def test_pairwise_hits_still_keep_all_raw_hits_for_asymmetric_pair():
 
 
 # ---------------------------------------------------------------------------
-# 代码深度检查问题16(2026-11-29 与用户确认): identity_map/coverage_map 换成稀疏邻接表。
+# identity_map/coverage_map 换成稀疏邻接表。
 # 下面用"逐对枚举"的旧实现作参照, 验证新实现在各种稀疏/稠密/平局场景下选出的代表完全一致。
 # ---------------------------------------------------------------------------
 def _reference_representatives(members, identity_map, coverage_map, cutoff_ii, cutoff_c, max_per_cluster):

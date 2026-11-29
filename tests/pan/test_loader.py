@@ -114,7 +114,7 @@ def test_schema_version_mismatch_raises(tmp_path):
 
 
 
-# ---- 未完成批量提交 / 只读保证(2026-11-29, 第二轮审查第2条, 与用户确认) ----
+# ---- 未完成批量提交 / 只读保证 ----
 
 def _snapshot(directory):
     return sorted(p.name for p in directory.iterdir())

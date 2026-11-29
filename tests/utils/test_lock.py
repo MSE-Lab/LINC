@@ -1,4 +1,4 @@
-"""linc.utils.lock 的单元测试(工程审查问题7, 2026-10-03 与用户确认):
+"""linc.utils.lock 的单元测试:
 
 进程级文件锁, 防止并发对同一 `-o` 输出目录执行 LINC pipeline。
 """

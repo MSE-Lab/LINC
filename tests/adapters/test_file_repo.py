@@ -1,4 +1,4 @@
-"""FileRepository 单元测试(2026-10-02, 第8步: 持久化存储 + resume/append)。"""
+"""FileRepository 单元测试。"""
 import gzip
 import pickle
 
@@ -99,7 +99,7 @@ def test_save_uses_atomic_replace_leaves_no_tmp_file(tmp_path):
 
 
 def test_saved_state_file_is_gzip_compressed(tmp_path):
-    """2026-10-02 方案A: 状态文件应以 gzip 压缩写入, 而非原始 pickle。"""
+    """状态文件应以 gzip 压缩写入, 而非原始 pickle。"""
     state_dir = tmp_path / "state"
     repo = FileRepository(str(state_dir))
     # 构造一段高重复度的长序列, 验证压缩后文件体积确实小于未压缩pickle。
@@ -142,7 +142,7 @@ def test_gzip_roundtrip_matches_manual_gzip_write(tmp_path):
     """确认 FileRepository 写入的文件能被标准 gzip 工具正常解压, 不是自定义格式。
 
     注: 文件内容是 `{"__schema_version__": N, "payload": obj}` 包装格式
-    (工程审查问题2, 2026-10-03 与用户确认引入的 schema 版本标记), 这里需要
+    (schema 版本标记), 这里需要
     先解出 "payload" 才是真正的 `IncrementalResult` 对象。
     """
     state_dir = tmp_path / "state"
@@ -158,7 +158,7 @@ def test_gzip_roundtrip_matches_manual_gzip_write(tmp_path):
 
 
 def test_append_audit_log_accumulates_across_calls(tmp_path):
-    """数据管理优化第1项(2026-10-03 与用户确认): append_audit_log 应只追加,
+    """append_audit_log 应只追加,
     不覆盖历史记录。"""
     repo = FileRepository(str(tmp_path / "state"))
     assert repo.load_append_history() == []
@@ -199,7 +199,7 @@ def test_append_audit_log_is_human_readable_json_lines(tmp_path):
 
 
 def test_schema_version_mismatch_raises_clear_error(tmp_path):
-    """工程审查问题2(2026-10-03 与用户确认): 持久化文件标记的 schema_version
+    """持久化文件标记的 schema_version
     与当前代码不一致时, 应抛出 `SchemaVersionMismatchError`(而不是让程序
     继续用缺字段/错类型的旧数据跑下去, 在下游某个随机位置抛出语义不清的
     AttributeError)。"""
@@ -223,7 +223,7 @@ def test_schema_version_mismatch_is_subclass_of_state_corrupted_error(tmp_path):
 
 
 def test_legacy_file_without_schema_version_marker_loads_with_warning(tmp_path, caplog):
-    """向后兼容(2026-10-03 与用户确认): 本次引入 schema_version 标记之前
+    """向后兼容: 本次引入 schema_version 标记之前
     写入的旧版文件(无 `__schema_version__` 包装)不应被判定为版本不兼容,
     仅打印 warning 并原样按当前版本继续使用。"""
     state_dir = tmp_path / "state"
@@ -240,7 +240,7 @@ def test_legacy_file_without_schema_version_marker_loads_with_warning(tmp_path, 
 
 
 def test_run_id_is_persisted_and_reused_across_saves(tmp_path):
-    """工程审查问题3(2026-10-03 与用户确认): 同一个 FileRepository 实例内
+    """同一个 FileRepository 实例内
     多次 save_*() 应共用同一个 run_id, 且跨进程(新实例)复用 resume 场景下
     会读到同一个已落盘的 run_id, 而不是每次都重新生成。"""
     state_dir = str(tmp_path / "state")
@@ -256,7 +256,7 @@ def test_run_id_is_persisted_and_reused_across_saves(tmp_path):
 
 
 def test_run_id_mismatch_raises_state_corrupted_error(tmp_path):
-    """工程审查问题3(2026-10-03 与用户确认): 若 state 目录中某个文件的
+    """若 state 目录中某个文件的
     run_id 与目录当前的 run_id 不一致(典型场景: 文件被从别处拷贝拼接过),
     加载时应抛出 `StateCorruptedError`, 而不是静默当作同一次运行使用。"""
     state_dir = tmp_path / "state"
@@ -288,7 +288,7 @@ def test_run_id_consistent_across_multiple_files_in_same_run(tmp_path):
 
 
 def test_config_roundtrip_across_instances(tmp_path):
-    """工程审查问题1(2026-10-03 与用户确认): 算法参数应可持久化并跨进程
+    """算法参数应可持久化并跨进程
     加载, 供 --resume/--append 校验一致性。"""
     state_dir = str(tmp_path / "state")
     repo1 = FileRepository(state_dir)
@@ -299,7 +299,7 @@ def test_config_roundtrip_across_instances(tmp_path):
     assert repo2.load_config() == {"cutoff_i": 0.5, "inflation": 1.5}
 
 
-# ---- 多文件原子批量提交(2026-11-26, 代码深度检查问题3, 与用户确认) ----
+# ---- 多文件原子批量提交 ----
 
 def _fail_replace_when_dst_endswith(monkeypatch, suffix: str):
     """让 os.replace 在目标路径以 suffix 结尾时抛 OSError(模拟此处崩溃)。"""
@@ -418,7 +418,7 @@ def test_corrupted_commit_marker_raises_state_corrupted_error(tmp_path):
         repo.recover_pending_commit()
 
 
-# ---- 只读检测未完成提交 / 只读模式(2026-11-29, 第二轮审查第2条, 与用户确认) ----
+# ---- 只读检测未完成提交 / 只读模式 ----
 
 def test_has_pending_commit_false_on_clean_state(tmp_path):
     repo = FileRepository(str(tmp_path / "state"))
@@ -510,7 +510,7 @@ def test_read_only_load_still_detects_run_id_mismatch(tmp_path):
 
 
 
-# ---- fsync 掉电持久性(第二轮审查第5条, 2026-11-29 与用户确认) ----
+# ---- fsync 掉电持久性 ----
 
 def _record_fsync_and_replace(monkeypatch):
     """记录 os.fsync(区分文件/目录)与 os.replace(目标文件名)的先后顺序。"""

@@ -1,4 +1,4 @@
-"""`linc/engine/hit_selection.py` 单元测试(代码深度检查问题9, 2026-11-29)。"""
+"""`linc/engine/hit_selection.py` 单元测试。"""
 import itertools
 
 from linc.core.entities import AlignmentResult

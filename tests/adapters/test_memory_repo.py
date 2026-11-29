@@ -1,6 +1,6 @@
 """MemoryRepository 单元测试。
 
-2026-10-02 第5步(pipeline打通)与用户确认重新设计接口: 按 engine/ 五个
+接口设计: 按 engine/ 五个
 Stage 的实际产出类型逐一对应提供 save/load 方法(取代早期版本里粗粒度的
 checkpoint/global_library/ssn_edges)。
 """
@@ -87,7 +87,7 @@ def test_families_roundtrip_and_missing_returns_empty_list():
 
 
 def test_append_audit_log_accumulates_instead_of_overwriting():
-    """数据管理优化第1项(2026-10-03 与用户确认): append_audit_log 应只追加,
+    """append_audit_log 应只追加,
     不覆盖历史记录。"""
     repo = MemoryRepository()
     assert repo.load_append_history() == []
@@ -108,7 +108,7 @@ def test_append_audit_log_entry_is_deep_copied_not_aliased():
 
 
 def test_config_roundtrip_and_missing_returns_none():
-    """工程审查问题1(2026-10-03 与用户确认): 算法参数应可持久化/加载,
+    """算法参数应可持久化/加载,
     供 --resume/--append 校验一致性。"""
     repo = MemoryRepository()
     assert repo.load_config() is None

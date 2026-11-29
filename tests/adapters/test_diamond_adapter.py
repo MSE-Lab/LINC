@@ -88,7 +88,7 @@ def test_align_query_vs_subject_uses_separate_fasta(monkeypatch):
 
 def test_align_all_vs_all_parses_query_subject_length(monkeypatch):
     """qlen/slen 列应解析为 query_length/subject_length, 为未来 MCL 权重
-    归一化(如 OrthoFinder 式长度校正)预留(2026-10-02 与用户确认)。
+    归一化(如 OrthoFinder 式长度校正)预留。
     """
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/diamond")
     tsv_lines = ["g1|1\tg1|2\t85.5\t90.0\t95.0\t1e-30\t150.0\t90\t120\t130"]
@@ -229,7 +229,7 @@ def _capture_blastp_cmd(monkeypatch, config=None):
 
 def test_default_max_target_seqs_is_passed_to_blastp(monkeypatch):
     """diamond 默认只保留 25 条命中, 必须显式传 --max-target-seqs(默认 100000,
-    与 mmseqs 的 max_seqs 对齐, 2026-11-26 与用户确认)。"""
+    与 mmseqs 的 max_seqs 对齐)。"""
     cmd = _capture_blastp_cmd(monkeypatch)
 
     assert "--max-target-seqs" in cmd
@@ -243,7 +243,7 @@ def test_custom_max_target_seqs_is_passed_to_blastp(monkeypatch):
 
 
 def test_max_hsps_one_is_passed_to_blastp(monkeypatch):
-    """代码深度检查问题11(2026-11-29 与用户确认): 显式传 --max-hsps 1,
+    """显式传 --max-hsps 1,
     使新旧版本 diamond 下每对序列只有一条记录, 与 mmseqs 的 coverage 口径对齐。"""
     cmd = _capture_blastp_cmd(monkeypatch)
 
@@ -293,7 +293,7 @@ def test_build_index_runs_makedb_and_returns_persistent_db_path(monkeypatch, tmp
 
 
 def test_build_index_reuses_existing_index_without_calling_subprocess(monkeypatch, tmp_path):
-    """幂等性回归测试(工程审查 force 风险修复, 2026-10-03 与用户确认):
+    """幂等性回归测试:
     若 index_id 对应的 `.dmnd` 索引文件已存在(index_exists 为 True),
     build_index 应直接复用返回现有路径, 不重新调用 makedb 子进程——避免
     --force 全量重算等场景下对序列未变、仅算法参数变化的历史基因组做
@@ -308,7 +308,7 @@ def test_build_index_reuses_existing_index_without_calling_subprocess(monkeypatc
 
     work_dir = _tmp_work_dir(tmp_path)
     aligner = DiamondAligner(DiamondConfig(work_dir=work_dir))
-    # 2026-11-26(代码深度检查问题1): 复用前会比对 genes.fasta 的 sha256, 因此
+    # 复用前会比对 genes.fasta 的 sha256, 因此
     # 已有索引目录里必须带有与本次序列内容一致的 genes.fasta。
     _, db_path = _seed_existing_index(work_dir, "genome_x", [_gene("g1|1", 100)])
 
@@ -422,7 +422,7 @@ def test_build_index_empty_genes_returns_none_without_calling_subprocess(monkeyp
 
 
 def test_index_exists_true_when_dmnd_file_present(tmp_path):
-    # 第二轮漏洞5回归测试: index_exists 应据此判断 --resume 时索引是否可用。
+    # index_exists 应据此判断 --resume 时索引是否可用。
     db_path = os.path.join(str(tmp_path), "db")
     with open(f"{db_path}.dmnd", "w", encoding="utf-8") as fh:
         fh.write("fake dmnd")
@@ -498,8 +498,8 @@ def test_search_overwrites_previous_results_for_same_index_dir(monkeypatch, tmp_
 
 def test_search_tag_uses_separate_subdir_and_does_not_overwrite_other_tags(monkeypatch, tmp_path):
     """不同 tag 的 search 调用应写入各自独立的子目录, 互不覆盖
-    (2026-10-02 与用户确认: 修复 intra自比对/join/full补边三类调用共用
-    固定 `search/` 子目录而互相覆盖彼此中间结果的问题)。
+    (intra 自比对/join/full 补边三类调用若共用固定 `search/` 子目录,
+    会互相覆盖彼此的中间结果)。
     """
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/diamond")
 
@@ -528,7 +528,7 @@ def test_search_tag_uses_separate_subdir_and_does_not_overwrite_other_tags(monke
 
 
 def test_search_self_search_reuses_genes_fasta_without_rewriting_query(monkeypatch, tmp_path):
-    """self_search=True(2026-10-02, 方案3, 与用户确认): query 与 index 为同一份
+    """self_search=True: query 与 index 为同一份
     序列集合(IntraGenomeStage 自比对场景)时, 应直接复用 build_index 已写好的
     genes.fasta 作为 blastp 的查询输入, 不再重新写一份内容100%重复的
     query.fasta。
@@ -580,7 +580,7 @@ def test_search_empty_query_or_index_returns_empty_without_calling_subprocess(mo
 
 
 def test_cleanup_search_removes_tagged_subdir_but_not_index(monkeypatch, tmp_path):
-    """数据管理优化第3项(2026-10-03 与用户确认): `cleanup_search(index, tag)`
+    """`cleanup_search(index, tag)`
     应删除 `<index_dir>/search_<tag>/` 中间文件子目录, 不影响索引本身。
     """
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/diamond")
@@ -619,7 +619,7 @@ def test_cleanup_search_with_falsy_index_is_noop(monkeypatch):
 
 
 def test_run_diamond_search_passes_default_timeout_to_subprocess_run(monkeypatch):
-    """工程审查问题8(2026-10-03 与用户确认): subprocess.run 应携带
+    """subprocess.run 应携带
     DiamondConfig.timeout_seconds(默认3600秒), 避免外部工具卡死时进程
     永久挂起。"""
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/diamond")
@@ -642,7 +642,7 @@ def test_run_diamond_search_passes_default_timeout_to_subprocess_run(monkeypatch
 
 
 def test_run_diamond_search_timeout_expired_raises_clear_runtime_error(monkeypatch):
-    """工程审查问题8(2026-10-03 与用户确认): diamond 命令执行超时时,
+    """diamond 命令执行超时时,
     应被转换为清晰的 RuntimeError, 而不是让 subprocess.TimeoutExpired
     直接向上抛出。"""
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/diamond")
@@ -658,7 +658,7 @@ def test_run_diamond_search_timeout_expired_raises_clear_runtime_error(monkeypat
 
 
 def test_default_work_dir_is_none():
-    """代码深度检查问题13(2026-11-29 与用户确认): work_dir 不再有相对路径默认值。"""
+    """work_dir 不再有相对路径默认值。"""
     assert DiamondConfig().work_dir is None
 
 

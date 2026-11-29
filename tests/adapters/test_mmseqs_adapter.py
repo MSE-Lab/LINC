@@ -86,7 +86,7 @@ def test_align_query_vs_subject_uses_separate_fasta(monkeypatch):
 
 def test_align_all_vs_all_parses_query_subject_length(monkeypatch):
     """qlen/tlen 列应解析为 query_length/subject_length, 为未来 MCL 权重
-    归一化(如 OrthoFinder 式长度校正)预留(2026-10-02 与用户确认)。
+    归一化(如 OrthoFinder 式长度校正)预留。
     """
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mmseqs")
     tsv_lines = ["g1|1\tg1|2\t85.5\t0.9\t0.95\t1e-30\t150.0\t90\t120\t130"]
@@ -181,7 +181,7 @@ def test_custom_config_values_are_used_in_command(monkeypatch):
 
 
 def test_easy_search_passes_max_seqs_to_avoid_default_truncation(monkeypatch):
-    # 第二轮漏洞4: mmseqs 默认 --max-seqs=300 会静默截断大旁系家族的命中数,
+    # mmseqs 默认 --max-seqs=300 会静默截断大旁系家族的命中数,
     # 必须显式传递。
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mmseqs")
     captured_cmd = {}
@@ -266,7 +266,7 @@ def test_build_index_runs_createdb_and_returns_persistent_db_path(monkeypatch, t
 
 
 def test_build_index_reuses_existing_index_without_calling_subprocess(monkeypatch, tmp_path):
-    """幂等性回归测试(工程审查 force 风险修复, 2026-10-03 与用户确认):
+    """幂等性回归测试:
     若 index_id 对应的索引文件已存在且有效(index_exists 为 True), build_index
     应直接复用返回现有路径, 不重新调用 createdb 子进程——避免 --force 全量
     重算等场景下对序列未变、仅算法参数变化的历史基因组做冗余建库。
@@ -280,7 +280,7 @@ def test_build_index_reuses_existing_index_without_calling_subprocess(monkeypatc
 
     work_dir = _tmp_work_dir(tmp_path)
     aligner = MMseqsAligner(MMseqsConfig(work_dir=work_dir))
-    # 2026-11-26(代码深度检查问题1): 复用前会比对 genes.fasta 的 sha256, 因此
+    # 复用前会比对 genes.fasta 的 sha256, 因此
     # 已有索引目录里必须带有与本次序列内容一致的 genes.fasta。
     _, db_path = _seed_existing_index(work_dir, "genome_x", [_gene("g1|1", 100)])
 
@@ -400,7 +400,7 @@ def test_build_index_empty_genes_returns_none_without_calling_subprocess(monkeyp
 
 
 def test_index_exists_true_when_db_and_dbtype_files_present(tmp_path):
-    # 第二轮漏洞5回归测试: index_exists 应据此判断 --resume 时索引是否可用。
+    # index_exists 应据此判断 --resume 时索引是否可用。
     db_path = os.path.join(str(tmp_path), "db")
     with open(db_path, "w", encoding="utf-8") as fh:
         fh.write("fake db")
@@ -442,12 +442,12 @@ def test_search_runs_createdb_search_convertalis_against_persisted_index(monkeyp
     # search/convertalis 都应直接使用传入的持久化 index 路径作为 target, 不重新 createdb
     assert calls[1][3] == persisted_index
     assert calls[2][3] == persisted_index
-    # 第二轮漏洞4: search 子命令也应显式传递 --max-seqs, 避免默认值(300)截断。
+    # search 子命令也应显式传递 --max-seqs, 避免默认值(300)截断。
     search_cmd = calls[1]
     assert "--max-seqs" in search_cmd
     assert int(search_cmd[search_cmd.index("--max-seqs") + 1]) > 300
     # 比对中间文件(query.fasta/result.tsv)应持久化保存在 index 所在目录的
-    # search/ 子目录下, 不使用临时目录(2026-10-01, 与用户确认)。
+    # search/ 子目录下, 不使用临时目录。
     assert os.path.exists(os.path.join(str(tmp_path), "persisted", "search", "query.fasta"))
     assert os.path.exists(os.path.join(str(tmp_path), "persisted", "search", "result.tsv"))
     assert len(results) == 1
@@ -484,8 +484,8 @@ def test_search_overwrites_previous_results_for_same_index_dir(monkeypatch, tmp_
 
 def test_search_tag_uses_separate_subdir_and_does_not_overwrite_other_tags(monkeypatch, tmp_path):
     """不同 tag 的 search 调用应写入各自独立的子目录, 互不覆盖
-    (2026-10-02 与用户确认: 修复 intra自比对/join/full补边三类调用共用
-    固定 `search/` 子目录而互相覆盖彼此中间结果的问题)。
+    (intra 自比对/join/full 补边三类调用若共用固定 `search/` 子目录,
+    会互相覆盖彼此的中间结果)。
     """
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mmseqs")
 
@@ -513,7 +513,7 @@ def test_search_tag_uses_separate_subdir_and_does_not_overwrite_other_tags(monke
 
 
 def test_search_self_search_skips_query_fasta_and_createdb(monkeypatch, tmp_path):
-    """self_search=True(2026-10-02, 方案3, 与用户确认): query 与 index 为同一份
+    """self_search=True: query 与 index 为同一份
     序列集合(IntraGenomeStage 自比对场景)时, 应跳过为 query 重新写 fasta/
     createdb, 直接复用 index 本身作为 query_db, 避免 genes.fasta 与
     query.fasta 内容100%重复落盘。
@@ -554,7 +554,7 @@ def test_search_self_search_skips_query_fasta_and_createdb(monkeypatch, tmp_path
 
 
 def test_cleanup_search_removes_tagged_subdir_but_not_index(monkeypatch, tmp_path):
-    """数据管理优化第3项(2026-10-03 与用户确认): `cleanup_search(index, tag)`
+    """`cleanup_search(index, tag)`
     应删除 `<index_dir>/search_<tag>/` 中间文件子目录, 不影响索引本身。
     """
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mmseqs")
@@ -607,7 +607,7 @@ def test_search_empty_query_or_index_returns_empty_without_calling_subprocess(mo
 
 
 def test_easy_search_passes_default_timeout_to_subprocess_run(monkeypatch, tmp_path):
-    """工程审查问题8(2026-10-03 与用户确认): subprocess.run 应携带
+    """subprocess.run 应携带
     MMseqsConfig.timeout_seconds(默认3600秒), 避免外部工具卡死时进程
     永久挂起。"""
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mmseqs")
@@ -629,7 +629,7 @@ def test_easy_search_passes_default_timeout_to_subprocess_run(monkeypatch, tmp_p
 
 
 def test_easy_search_timeout_expired_raises_clear_runtime_error(monkeypatch, tmp_path):
-    """工程审查问题8(2026-10-03 与用户确认): mmseqs 命令执行超时时,
+    """mmseqs 命令执行超时时,
     应被转换为清晰的 RuntimeError, 而不是让 subprocess.TimeoutExpired
     直接向上抛出。"""
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mmseqs")
@@ -647,7 +647,7 @@ def test_easy_search_timeout_expired_raises_clear_runtime_error(monkeypatch, tmp
 
 
 def test_default_work_dir_is_none():
-    """代码深度检查问题13(2026-11-29 与用户确认): work_dir 不再有相对路径默认值。"""
+    """work_dir 不再有相对路径默认值。"""
     assert MMseqsConfig().work_dir is None
 
 

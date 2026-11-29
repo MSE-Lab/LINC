@@ -1,7 +1,7 @@
 """linc.cli 的 CLI 集成测试(使用 typer.testing.CliRunner)。
 
 本文件全部用例默认通过 autouse fixture 将 `linc.cli._build_aligner` monkeypatch 为
-返回 MockAligner(2026-10-02 与用户确认: MockAligner 不再作为 CLI 可选项暴露,
+返回 MockAligner(MockAligner 不再作为 CLI 可选项暴露,
 不引入隐藏的 --aligner 后门参数, 这类集成测试本意是验证 CLI 参数校验/日志/
 摘要文件格式, 不需要依赖本机安装真实 mmseqs/diamond, 也不需要调用子进程)。"""
 import json
@@ -17,7 +17,7 @@ from linc.cli import app
 # 在模块加载阶段(所有 autouse fixture 尚未运行前)捕获真实的 _build_aligner,
 # 避免测试内部 "from linc.cli import _build_aligner" 在 fixture 已将其
 # monkeypatch 为 MockAligner lambda 之后才读取、从而拿到被替换后的版本
-# (2026-10-02 修复: test_run_invalid_aligner_exits_with_error 曾因此失效)。
+# (否则 test_run_invalid_aligner_exits_with_error 会失效)。
 _real_build_aligner = cli_module._build_aligner
 _real_build_clustering = cli_module._build_clustering
 
@@ -35,7 +35,7 @@ def _use_fake_clustering(monkeypatch):
     # 不应该强依赖该外部二进制; UnionFindClustering 同样满足 ClusteringPort
     # 接口(cluster(graph, **params) -> List[Set[str]]), 对每个连通分量
     # (本身已经是连通的子图)返回其自身作为唯一簇, 足以验证 CLI 层面的
-    # 参数校验/日志/摘要文件格式, 不需要真实 MCL 聚类效果(2026-10-02)。
+    # 参数校验/日志/摘要文件格式, 不需要真实 MCL 聚类效果。
     monkeypatch.setattr(cli_module, "_build_clustering", lambda *a, **kw: UnionFindClustering())
 
 
@@ -139,7 +139,7 @@ def test_run_nonexistent_input_dir_exits_with_error(tmp_path):
 
 
 def test_run_empty_input_dir_exits_with_error(tmp_path):
-    """工程审查问题6(2026-10-03 与用户确认): 输入目录下未发现任何 FASTA
+    """输入目录下未发现任何 FASTA
     文件时应直接报错退出, 而不是"成功"产出一份空结果(此前的行为)。
     """
     input_dir = tmp_path / "genomes"
@@ -319,7 +319,7 @@ def test_run_invalid_mega_cluster_warning_threshold_exits_with_error(tmp_path):
 
 def test_run_invalid_aligner_exits_with_error(tmp_path):
     """--aligner 取值非法(含已移除的 "mock")应报错退出, 不产出任何摘要文件
-    (2026-10-02 与用户确认: mock 不再作为 CLI 可选项暴露; 由于本用例要
+    (mock 不再作为 CLI 可选项暴露; 由于本用例要
     验证"真实 _build_aligner 对非法取值返回 None"的分支, 这里不使用
     autouse fixture 注入的 MockAligner, 而是单独 monkeypatch 还原真实
     _build_aligner 行为)。
@@ -345,7 +345,7 @@ def test_run_invalid_aligner_exits_with_error(tmp_path):
 
 
 def test_run_missing_aligner_binary_exits_cleanly_without_traceback(tmp_path, monkeypatch):
-    """工程审查问题4(2026-10-03 与用户确认): 当 `_build_aligner()` 因缺失
+    """当 `_build_aligner()` 因缺失
     外部二进制(如 mmseqs 未安装)抛出 `RuntimeError` 时, CLI 应以干净的
     `Exit(1)` + 红色错误信息退出, 而不是暴露未捕获的 Python traceback。
     """
@@ -367,7 +367,7 @@ def test_run_missing_aligner_binary_exits_cleanly_without_traceback(tmp_path, mo
 
 
 def test_run_missing_clustering_binary_exits_cleanly_without_traceback(tmp_path, monkeypatch):
-    """工程审查问题4(2026-10-03 与用户确认): 当 `_build_clustering()` 因
+    """当 `_build_clustering()` 因
     缺失外部二进制(如 mcl 未安装)抛出 `RuntimeError` 时, CLI 应以干净的
     `Exit(1)` + 红色错误信息退出, 而不是暴露未捕获的 Python traceback。
     """
@@ -389,7 +389,7 @@ def test_run_missing_clustering_binary_exits_cleanly_without_traceback(tmp_path,
 
 
 def test_run_exits_with_error_when_output_dir_already_locked(tmp_path):
-    """工程审查问题7(2026-10-03 与用户确认): 若 `-o` 目录已被另一个正在
+    """若 `-o` 目录已被另一个正在
     运行的 linc 进程持有独占锁, 本次 `run()` 应立即报错退出, 而不是并发
     修改同一目录下的中间文件/state(不排队等待)。
     """
@@ -418,7 +418,7 @@ def test_run_exits_with_error_when_output_dir_already_locked(tmp_path):
 
 
 def test_run_releases_lock_after_completion_allowing_subsequent_run(tmp_path):
-    """工程审查问题7(2026-10-03 与用户确认): 命令正常结束后应释放锁,
+    """命令正常结束后应释放锁,
     后续对同一 `-o` 目录的调用(如 --resume)应能正常获取锁并执行。
     """
     input_dir = tmp_path / "genomes"
@@ -486,7 +486,7 @@ def test_run_writes_family_summary_and_orthogroups(tmp_path):
         og_id, members = line.split("\t")
         assert og_id.startswith("OG")
         assert len(members.split(" ")) >= 1
-    # 核心修复验证(2026-10-03 与用户确认): Orthogroups.txt 中的成员 ID
+    # 核心修复验证: Orthogroups.txt 中的成员 ID
     # 必须是原始 FASTA header("g1"/"g2"/"g3"), 不能是 LINC 内部重编码后的
     # gene_id(形如 "G00001|1")。
     assert "|" not in content
@@ -622,7 +622,7 @@ def test_run_invalid_edge_weight_alpha_exits_with_error(tmp_path):
     assert not output_dir.exists()
 
 
-# ---- 第8步(2026-10-02): --resume / -a/--append 持久化相关测试 ----
+# ---- --resume / -a/--append 持久化相关测试 ----
 
 def test_run_resume_and_append_together_exits_with_error(tmp_path):
     input_dir = tmp_path / "genomes"
@@ -695,8 +695,7 @@ def test_run_resume_with_mismatched_input_dir_exits_with_error(tmp_path):
 
 
 def test_run_resume_with_same_filename_but_changed_content_exits_with_error(tmp_path):
-    # 第二轮漏洞"resume/append 签名只比 basename"修复(2026-10-03, 与用户
-    # 权衡性能后采用 大小+mtime 而非完整内容 MD5): 文件名不变, 但内容(进而
+    # resume/append 签名采用 大小+mtime(而非完整内容 MD5, 兼顾性能): 文件名不变, 但内容(进而
     # 大小)被替换, 应被新签名拦住, 而不是像旧逻辑(仅比 basename)那样静默通过。
     input_dir = tmp_path / "genomes"
     input_dir.mkdir()
@@ -718,7 +717,7 @@ def test_run_resume_with_same_filename_but_changed_content_exits_with_error(tmp_
 
 
 def test_run_resume_with_legacy_basename_only_signature_still_works(tmp_path):
-    # 兼容历史遗留的旧版签名格式(纯 basename 字符串列表, 2026-10-03之前写入):
+    # 兼容历史遗留的旧版签名格式(纯 basename 字符串列表):
     # 文件集合未变时应正常 resume 成功, 只是校验精度退化为仅比对文件名。
     input_dir = tmp_path / "genomes"
     input_dir.mkdir()
@@ -757,7 +756,7 @@ def test_run_append_nonexistent_dir_exits_with_error(tmp_path):
 
 
 def test_run_append_empty_dir_exits_with_error(tmp_path):
-    """工程审查问题6(2026-10-03 与用户确认): -a/--append 指向的目录下未
+    """-a/--append 指向的目录下未
     发现任何 FASTA 文件时应直接报错退出, 而不是"成功"但实际未追加任何
     内容(此前的行为)。
     """
@@ -851,7 +850,7 @@ def test_run_append_conflicting_genome_id_exits_with_error(tmp_path):
     assert result.exit_code != 0
 
 
-# ---- 工程审查问题1(2026-10-03 与用户确认): resume/append 算法参数一致性校验 ----
+# ---- resume/append 算法参数一致性校验 ----
 
 def test_run_resume_with_different_cutoff_exits_with_error(tmp_path):
     input_dir = tmp_path / "genomes"
@@ -916,7 +915,7 @@ def test_run_append_with_different_inflation_exits_with_error(tmp_path):
     assert "inflation" in result.stdout or "inflation" in (result.stderr or "")
 
 
-# ---- 序列 ID 唯一性校验(2026-11-26 与用户确认): 重复/空 ID 即中断 ----
+# ---- 序列 ID 唯一性校验: 重复/空 ID 即中断 ----
 
 def test_run_duplicate_sequence_id_across_genomes_exits_with_error(tmp_path):
     input_dir = tmp_path / "genomes"
@@ -968,7 +967,7 @@ def test_run_append_duplicate_sequence_id_with_history_exits_with_error(tmp_path
     assert load_summary["total_genomes"] == 1
 
 
-# ---- 序列内容校验(代码深度检查问题17, 2026-11-29 与用户确认): 非法字符即中断 ----
+# ---- 序列内容校验: 非法字符即中断 ----
 
 def test_run_invalid_sequence_characters_exit_with_error(tmp_path):
     input_dir = tmp_path / "genomes"
@@ -1019,7 +1018,7 @@ def test_run_append_invalid_sequence_exits_with_error_and_keeps_history(tmp_path
     assert load_summary["total_genomes"] == 1
 
 
-# ---- 第一阶段校验失败不留状态(第二轮审查第1条, 2026-11-29 与用户确认) ----
+# ---- 第一阶段校验失败不留状态 ----
 
 def test_run_after_stage1_validation_failure_can_rerun_after_fixing_input(tmp_path):
     input_dir = tmp_path / "genomes"
@@ -1039,7 +1038,7 @@ def test_run_after_stage1_validation_failure_can_rerun_after_fixing_input(tmp_pa
     assert (output_dir / "Orthogroups.txt").exists()
 
 
-# ---- 已有历史状态时拒绝无标志重跑(2026-11-26 与用户确认, --force 语义不变) ----
+# ---- 已有历史状态时拒绝无标志重跑(--force 语义不变) ----
 
 def _first_run(tmp_path):
     input_dir = tmp_path / "genomes"
@@ -1137,7 +1136,7 @@ def test_run_resume_and_append_are_not_blocked_by_existing_state_check(tmp_path)
 
 
 
-# ---- --tool-timeout(第二轮审查第3条, 2026-11-29 与用户确认) ----
+# ---- --tool-timeout ----
 
 def _make_timeout_input(tmp_path):
     input_dir = tmp_path / "genomes"

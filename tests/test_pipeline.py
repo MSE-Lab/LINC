@@ -1,4 +1,4 @@
-"""Pipeline 的 resume()/append() 单元测试(2026-10-02, 第8步)。"""
+"""Pipeline 的 resume()/append() 单元测试。"""
 import os
 
 import pytest
@@ -10,8 +10,7 @@ from linc.pipeline import ConfigMismatchError, IndexMissingError, Pipeline, Pipe
 
 
 class _IndexAlwaysMissingAligner(MockAligner):
-    """包装 MockAligner, 模拟"索引已被手动删除"的场景(第二轮漏洞5回归测试,
-    2026-10-03): `build_index`/`search` 等行为不变, 只有 `index_exists`
+    """包装 MockAligner, 模拟"索引已被手动删除"的场景: `build_index`/`search` 等行为不变, 只有 `index_exists`
     恒返回 False。
     """
 
@@ -26,8 +25,7 @@ def _write_fasta(path: str, records: list) -> None:
 
 
 class _CallCountingAligner(MockAligner):
-    """包装 MockAligner, 统计 `build_index`/`search` 被调用的次数(force 风险
-    修复回归测试, 2026-10-03): 用于证明 --force 触发后确实重新跑了
+    """包装 MockAligner, 统计 `build_index`/`search` 被调用的次数: 用于证明 --force 触发后确实重新跑了
     IntraGenomeStage/GlobalJoinStage, 而非仅仅放行检查却继续复用旧缓存。
     """
 
@@ -105,7 +103,7 @@ def test_append_merges_new_genome_into_existing_result(tmp_path):
     repo = FileRepository(str(tmp_path / "state"))
     pipeline = _make_pipeline(repo)
     first = pipeline.run([str(file_a)])
-    # genome_id 现为内部短编号(方案B, 2026-10-03 与用户确认), 不再等于文件名,
+    # genome_id 现为内部短编号, 不再等于文件名,
     # 改为按 source_file_name 校验。
     assert {g.source_file_name for g in first.genomes.values()} == {"gA"}
 
@@ -123,7 +121,7 @@ def test_append_merges_new_genome_into_existing_result(tmp_path):
 
 
 class _CrashAfterFirstRenameRepository(FileRepository):
-    """模拟 append 落盘到一半崩溃(2026-11-26, 代码深度检查问题3): 批量提交
+    """模拟 append 落盘到一半崩溃: 批量提交
     达成提交点后, 只让第一个键(genomes)改名生效就抛异常。"""
 
     def _roll_forward(self, keys):
@@ -208,7 +206,7 @@ def test_append_cluster_ids_do_not_collide_with_historical_ones(tmp_path):
 
 
 def test_resume_raises_clear_error_when_index_missing(tmp_path):
-    # 第二轮漏洞5回归测试: --resume 只校验 state 是否存在, 但未校验
+    # --resume 只校验 state 是否存在, 但未校验
     # intra_results.genome_index 指向的索引是否仍可用。若索引被手动删除
     # (这里用 _IndexAlwaysMissingAligner 模拟), resume 应在复用索引前
     # 主动抛出 IndexMissingError(而非让比对工具子进程崩溃), 错误信息中
@@ -246,13 +244,13 @@ def test_resume_raises_clear_error_when_index_missing(tmp_path):
     )
     with pytest.raises(IndexMissingError) as exc_info:
         resume_pipeline.resume([str(file_path)])
-    # genome_id 现为内部短编号(方案B, 2026-10-03 与用户确认), 不再等于
+    # genome_id 现为内部短编号, 不再等于
     # 原始文件名"g1"; 错误信息中应点名的是实际的内部 genome_id。
     assert "G00001" in str(exc_info.value)
 
 
 def test_append_writes_audit_log_entry(tmp_path):
-    """数据管理优化第1项(append 审计轨迹, 2026-10-03 与用户确认):
+    """append 审计轨迹:
     每次 append() 成功后应写入一条审计记录, 包含本次追加的原始文件列表和
     实际新增的 genome_id 列表; 多次 append 应累加而非覆盖历史记录。"""
     input_dir = tmp_path / "genomes"
@@ -275,7 +273,7 @@ def test_append_writes_audit_log_entry(tmp_path):
 
     history = repo.load_append_history()
     assert len(history) == 1
-    # genome_id 现为内部短编号(方案B, 2026-10-03 与用户确认), 不再等于
+    # genome_id 现为内部短编号, 不再等于
     # 原始文件名; 此处只校验确有且仅有1个新增编号被记录。
     assert len(history[0]["new_genome_ids"]) == 1
     assert history[0]["new_genome_files"] == [str(file_b)]
@@ -293,7 +291,7 @@ def test_append_writes_audit_log_entry(tmp_path):
 
 
 def test_resume_raises_config_mismatch_error_when_cutoff_differs(tmp_path):
-    """工程审查问题1回归测试(2026-10-03 与用户确认): --resume 时若本次算法
+    """--resume 时若本次算法
     参数与历史持久化的参数不一致, 应抛出 ConfigMismatchError 而非静默用
     新参数混搭历史结果继续跑。"""
     input_dir = tmp_path / "genomes"
@@ -319,7 +317,7 @@ def test_resume_raises_config_mismatch_error_when_cutoff_differs(tmp_path):
 
 def test_resume_with_force_bypasses_config_mismatch_and_updates_saved_config(tmp_path):
     """--force 应仅记 warning 后继续执行, 且之后再次 resume(不带 force)
-    应以"本次已更新保存的参数"为新基准, 不再报错(2026-10-03 与用户确认)。"""
+    应以"本次已更新保存的参数"为新基准, 不再报错。"""
     input_dir = tmp_path / "genomes"
     input_dir.mkdir()
     file_path = input_dir / "g1.faa"
@@ -487,7 +485,7 @@ def test_resume_still_detects_non_default_search_evalue_with_old_config(tmp_path
 
 
 def test_resume_force_ignores_stale_cache_and_recomputes_intra(tmp_path):
-    """force 风险修复回归测试(2026-10-03 与用户确认, 风险1): --resume
+    """--resume
     --force 时, 不能只放行参数校验却继续复用旧参数算出的 intra_results/
     join_result/complete_ssn/families 缓存——必须忽略这些缓存, 从
     IntraGenomeStage 开始用新参数对全部基因组重算。用调用计数验证"确实
@@ -544,7 +542,7 @@ def test_resume_force_ignores_stale_cache_and_recomputes_intra(tmp_path):
 
 
 def test_append_force_recomputes_historical_intra_and_full_rejoin(tmp_path):
-    """force 风险修复回归测试(2026-10-03 与用户确认, 风险1): --append
+    """--append
     --force 时, 历史基因组不能继续复用旧参数算出的 intra_results/
     join_result——必须用新参数重新对**全部历史基因组**跑 IntraGenomeStage,
     并放弃"接续历史 join_result 增量并入"的优化路径, 改为对历史+新增
@@ -589,7 +587,7 @@ def test_append_force_recomputes_historical_intra_and_full_rejoin(tmp_path):
 
 
 def test_resume_crash_mid_way_does_not_prematurely_overwrite_config(tmp_path, monkeypatch):
-    """`save_config()` 时机修复回归测试(2026-10-03 与用户确认): config.pkl
+    """`save_config()` 时机修复回归测试: config.pkl
     必须等全部 Stage 产出都已成功落盘之后才保存, 否则一旦 resume 中途崩溃,
     config.pkl 会被"提前"更新为本次(新)参数, 导致下一次 resume 的一致性
     校验对比的是"已经被更新过的历史 config", 无法察觉真正的参数不一致。
@@ -672,7 +670,7 @@ def _run_base_then_prepare_append(tmp_path, edge_completion_mode):
 
 
 def test_append_full_mode_raises_clear_error_when_historical_index_missing(tmp_path):
-    # 代码深度检查问题7(2026-11-29 与用户确认): full 模式的跨基因组补边会复用
+    # full 模式的跨基因组补边会复用
     # 历史基因组的索引, 索引缺失时 append 应尽早抛 IndexMissingError, 错误信息
     # 点名缺失的 genome_id, 且历史 state 保持不变。
     repo, file_b = _run_base_then_prepare_append(tmp_path, "full")
@@ -750,7 +748,7 @@ def test_check_genome_indexes_message_differs_between_resume_and_append(tmp_path
 
 
 def test_append_keeps_historical_touching_map_entries(tmp_path):
-    # 代码深度检查问题8(2026-11-29 与用户确认): append 不应丢失历史基因组的
+    # append 不应丢失历史基因组的
     # touching_map 条目, 新基因组的接触记录与之合并后一并保存。MockAligner 对
     # 未预设的基因对也会生成默认命中, 故两个基因组的首次 run 就会产生接触记录。
     input_dir = tmp_path / "genomes"
@@ -783,7 +781,7 @@ def test_append_keeps_historical_touching_map_entries(tmp_path):
 
 
 def test_run_stage1_failure_leaves_no_state_and_rerun_succeeds(tmp_path):
-    # 第二轮审查第1条(2026-11-29 与用户确认): 第一阶段校验失败时不应留下
+    # 第一阶段校验失败时不应留下
     # input_signature/genomes 等状态, 修好输入后同一仓库可直接重跑。
     from linc.engine.genome_load_stage import DuplicateSequenceIdError
 
