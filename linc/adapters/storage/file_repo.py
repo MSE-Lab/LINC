@@ -151,7 +151,7 @@ class FileRepository:
         """
         unknown = [key for key in entries if key not in self._FILES]
         if unknown:
-            raise KeyError(f"未知的状态键: {unknown}")
+            raise KeyError(f"Unknown state key(s): {unknown}")
         if not entries:
             return
         # 先处理上一次遗留的未完成提交, 避免与本批的 .new 文件混淆。
@@ -200,10 +200,11 @@ class FileRepository:
                     keys = list(json.load(fh)["keys"])
             except Exception as exc:  # noqa: BLE001
                 raise StateCorruptedError(
-                    f"批量提交标记文件损坏, 无法判断上次提交的范围: {marker_path}; "
-                    f"请检查 linc_work/state/ 目录, 不要直接删除后重跑。"
+                    f"Batch-commit marker file is corrupted, so the scope of the last commit "
+                    f"cannot be determined: {marker_path}; inspect linc_work/state/ and do not "
+                    f"simply delete it and rerun."
                 ) from exc
-            logger.warning("检测到上次未完成的批量提交, 正在前滚恢复: keys=%s", keys)
+            logger.warning("Found an unfinished batch commit from a previous run; rolling forward: keys=%s", keys)
             self._roll_forward([key for key in keys if key in self._FILES])
             os.remove(marker_path)
             handled = True
@@ -211,7 +212,7 @@ class FileRepository:
         for key in self._FILES:
             new_path = self._path(key) + self._NEW_SUFFIX
             if os.path.exists(new_path):
-                logger.warning("清理提交点之前遗留的临时文件: %s", new_path)
+                logger.warning("Removing leftover temporary file from before the commit point: %s", new_path)
                 os.remove(new_path)
                 handled = True
         return handled
@@ -230,16 +231,18 @@ class FileRepository:
                 with open(path, "rb") as fh:
                     raw = pickle.load(fh)
             except Exception as exc:  # noqa: BLE001 - 任何反序列化失败都视为损坏
-                logger.error("持久化状态文件损坏, 无法反序列化: %s", path, exc_info=True)
+                logger.error("Persisted state file is corrupted and cannot be deserialized: %s", path, exc_info=True)
                 raise StateCorruptedError(
-                    f"持久化状态文件损坏, 无法反序列化: {path}; 请检查 linc_work/state/ "
-                    f"目录是否被意外修改/截断, 不建议直接删除后重跑(会丢失已完成的工作)。"
+                    f"Persisted state file is corrupted and cannot be deserialized: {path}; "
+                    f"check whether linc_work/state/ was modified or truncated. Deleting it and "
+                    f"rerunning is not recommended (completed work would be lost)."
                 ) from exc
         except Exception as exc:  # noqa: BLE001 - 任何反序列化失败都视为损坏
-            logger.error("持久化状态文件损坏, 无法反序列化: %s", path, exc_info=True)
+            logger.error("Persisted state file is corrupted and cannot be deserialized: %s", path, exc_info=True)
             raise StateCorruptedError(
-                f"持久化状态文件损坏, 无法反序列化: {path}; 请检查 linc_work/state/ "
-                f"目录是否被意外修改/截断, 不建议直接删除后重跑(会丢失已完成的工作)。"
+                f"Persisted state file is corrupted and cannot be deserialized: {path}; "
+                f"check whether linc_work/state/ was modified or truncated. Deleting it and "
+                f"rerunning is not recommended (completed work would be lost)."
             ) from exc
         return self._unwrap_schema(raw, path)
 
@@ -256,23 +259,25 @@ class FileRepository:
             version = raw["__schema_version__"]
             if version != self.SCHEMA_VERSION:
                 raise SchemaVersionMismatchError(
-                    f"持久化状态文件版本不兼容: {path} 的 schema_version={version}, "
-                    f"当前代码要求 schema_version={self.SCHEMA_VERSION}; 这通常发生在"
-                    f"代码升级后旧的 linc_work/state/ 目录未重新生成, 请删除该目录"
-                    f"后重新完整运行(会丢失已完成的进度, 需要重新开始)。"
+                    f"Incompatible state file version: {path} has schema_version={version}, "
+                    f"but the current code requires schema_version={self.SCHEMA_VERSION}; this "
+                    f"usually happens when linc_work/state/ was not regenerated after a code "
+                    f"upgrade. Delete that directory and run again from scratch (completed "
+                    f"progress will be lost)."
                 )
             file_run_id = raw.get("__run_id__")
             if file_run_id is not None and file_run_id != self._get_or_create_run_id():
                 raise StateCorruptedError(
-                    f"检测到状态文件来自不同运行: {path} 的 run_id={file_run_id}, "
-                    f"与当前 linc_work/state/ 目录的 run_id={self._run_id} 不一致; "
-                    f"这通常意味着 state 目录中的文件被手工替换/从别处拷贝拼接过, "
-                    f"请删除 linc_work 后重新完整运行, 不要混用不同运行的状态文件。"
+                    f"State file comes from a different run: {path} has run_id={file_run_id}, "
+                    f"which does not match run_id={self._run_id} of the current linc_work/state/; "
+                    f"this usually means files in the state directory were replaced or copied in "
+                    f"from elsewhere. Delete linc_work and run again from scratch; do not mix "
+                    f"state files from different runs."
                 )
             return raw["payload"]
         logger.warning(
-            "持久化状态文件 %s 不带 schema_version 标记(本次引入版本控制之前写入的"
-            "旧版文件), 将按当前版本原样使用, 不做兼容性校验。",
+            "State file %s has no schema_version marker (legacy file written before "
+            "versioning was introduced); using it as-is without a compatibility check.",
             path,
         )
         return raw

@@ -36,9 +36,10 @@ def acquire_pipeline_lock(output_dir: str) -> Iterator[None]:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             raise PipelineLockedError(
-                f"输出目录 {output_dir} 当前已被另一个正在运行的 linc 进程"
-                "占用(无法获取 linc_work/pipeline.lock 的独占锁), 请等待"
-                "该进程结束后重试, 不支持并发对同一 -o 目录执行 pipeline。"
+                f"Output directory {output_dir} is currently in use by another running linc "
+                "process (the exclusive lock on linc_work/pipeline.lock could not be acquired); "
+                "wait for that process to finish and retry. Running the pipeline concurrently "
+                "on the same -o directory is not supported."
             ) from exc
         yield
     finally:

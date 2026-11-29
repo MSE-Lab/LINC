@@ -156,10 +156,10 @@ class FamilyRefineStage:
             missing = non_trivial_nodes - covered
             if missing:
                 logger.warning(
-                    "FamilyRefineStage: mcl 对全图(共 %d 个非孤立节点)返回的"
-                    "分区未覆盖全部节点, 缺失 %d 个基因: %s; 已将这些基因各自"
-                    "作为独立家族补回, 避免静默丢失(可能是 mcl 异常退出或"
-                    "退化输入导致)。",
+                    "FamilyRefineStage: the mcl partition of the full graph (%d non-isolated "
+                    "nodes) does not cover all nodes; %d gene(s) missing: %s; each was added "
+                    "back as its own family to avoid silent loss (possibly caused by an "
+                    "abnormal mcl exit or degenerate input).",
                     len(non_trivial_nodes), len(missing), sorted(missing),
                 )
                 for gene_id in sorted(missing):
@@ -181,8 +181,8 @@ class FamilyRefineStage:
                 idx = anchor_to_family_idx.get(anchor)
                 if idx is None:
                     logger.warning(
-                        "FamilyRefineStage: 折叠基因 %s 的锚点 %s 不在任何家族中, "
-                        "已作为独立家族补回", gene_id, anchor,
+                        "FamilyRefineStage: anchor %s of collapsed gene %s is not in any family; "
+                        "added it back as its own family", anchor, gene_id,
                     )
                     family_specs.append((0, {gene_id}))
                     continue
@@ -203,11 +203,11 @@ class FamilyRefineStage:
             )
 
         logger.info(
-            "FamilyRefineStage 完成: inflation=%.2f, edge_weight_mode=%s, "
-            "共 %d 个连通分量(其中 %d 个因 size < %d 跳过 MCL 直接输出), "
-            "%d 个直系同源家族",
-            self._inflation, self._edge_weight_mode, len(components),
-            n_skipped_components, self._mcl_min_component_size, len(families),
+            "Families built: %d orthogroups from %d connected components "
+            "(%d skipped MCL as size < %d; inflation=%.2f, edge_weight_mode=%s)",
+            len(families), len(components),
+            n_skipped_components, self._mcl_min_component_size,
+            self._inflation, self._edge_weight_mode,
         )
         return families
 

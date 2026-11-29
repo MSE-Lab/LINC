@@ -166,7 +166,7 @@ class Pipeline:
         `resume`/`append` 两种场景的报错文字。
         """
         if action not in ("resume", "append"):
-            raise ValueError(f"未知的 action: {action!r}")
+            raise ValueError(f"Unknown action: {action!r}")
         missing = [
             genome_id
             for genome_id, intra in intra_results.items()
@@ -175,20 +175,24 @@ class Pipeline:
         ]
         if missing and action == "append":
             raise IndexMissingError(
-                "--append 失败: 以下历史基因组的比对索引已缺失(可能被手动删除), "
-                f"而 --edge-completion-mode full 的跨基因组补边需要复用它们: "
-                f"{sorted(missing)}; 本次追加尚未写入任何结果, 历史 state 未被改动。"
-                "可改用 --edge-completion-mode representative_member 追加"
-                "(该模式不需要历史索引, 但与历史参数不一致时会被一致性校验拒绝, "
-                "请先确认历史运行所用的模式), 或者对全部数据(含本次要追加的)"
-                "重新执行一次完整的 `linc run`(需清理 -o 或换新目录)。"
+                "--append failed: the alignment indexes of these historical genomes are "
+                "missing (possibly deleted manually), but cross-genome edge completion in "
+                "--edge-completion-mode full needs to reuse them: "
+                f"{sorted(missing)}; this append has not written any result and the "
+                "historical state is untouched. You can append with "
+                "--edge-completion-mode representative_member (this mode does not need "
+                "historical indexes, but the consistency check rejects it if it differs from "
+                "the historical parameters, so first confirm the mode used by the historical "
+                "run), or rerun a complete `linc run` on all data (including the batch to "
+                "append) after cleaning -o or using a new output directory."
             )
         if missing:
             raise IndexMissingError(
-                "--resume 失败: 以下基因组的比对索引已缺失(可能被手动删除), "
-                f"而历史 state 仍引用它们: {sorted(missing)}; "
-                "索引与 state 必须配套存在才能安全续跑, 请删除 -o 目录下的 "
-                "linc_work 后重新执行一次完整的 `linc run`。"
+                "--resume failed: the alignment indexes of these genomes are missing "
+                "(possibly deleted manually) while the historical state still references "
+                f"them: {sorted(missing)}; indexes and state must exist together to resume "
+                "safely, so delete linc_work under the -o directory and rerun a complete "
+                "`linc run`."
             )
 
     def _check_config_consistency(self, force: bool, action: str) -> bool:
@@ -213,8 +217,9 @@ class Pipeline:
         historical_config = self._repository.load_config()
         if historical_config is None:
             logger.warning(
-                "历史 state 中未找到算法参数记录(config.pkl), 可能是本次改动"
-                "之前写入的旧版 state, 无法校验参数一致性, 已跳过该项校验。"
+                "No algorithm-parameter record (config.pkl) found in the historical state; "
+                "it may be a legacy state written before this check existed, so the "
+                "parameter consistency check was skipped."
             )
             return False
         current_config = asdict(self._config)
@@ -240,16 +245,16 @@ class Pipeline:
         if not mismatched:
             return False
         detail = "; ".join(
-            f"{key}: 历史={hist!r}, 本次={cur!r}"
+            f"{key}: historical={hist!r}, current={cur!r}"
             for key, (hist, cur) in sorted(mismatched.items())
         )
         if force:
             logger.warning(
-                "检测到算法参数与历史运行不一致, 但已指定 --force, 将忽略"
-                "已持久化的 intra_results/join_result/complete_ssn/families "
-                "缓存, 用本次新参数对全部历史基因组从 IntraGenomeStage 开始"
-                "强制重算(等同于一次接近完整的重跑, 比普通 resume/append 慢)"
-                ", 以避免新旧参数混搭: %s", detail,
+                "Algorithm parameters differ from the historical run, but --force was given: "
+                "ignoring the persisted intra_results/join_result/complete_ssn/families "
+                "caches and recomputing all historical genomes from IntraGenomeStage with the "
+                "new parameters (close to a full rerun, slower than a normal resume/append) "
+                "to avoid mixing old and new parameters: %s", detail,
             )
             self._repository.append_audit_log(
                 {
@@ -264,11 +269,12 @@ class Pipeline:
             )
             return True
         raise ConfigMismatchError(
-            f"--resume/--append 失败: 本次算法参数与历史运行不一致: {detail}; "
-            "直接续跑会产出新旧参数混搭的不一致结果。若确认要覆盖继续, 请加 "
-            "--force 显式确认(会强制从 IntraGenomeStage 开始对全部历史基因组"
-            "重算, 风险自负); 否则请保持参数与历史一致, 或删除 -o 目录下的 "
-            "linc_work 后重新执行一次完整的 `linc run`。"
+            f"--resume/--append failed: the algorithm parameters differ from the historical run: {detail}; "
+            "continuing directly would mix old and new parameters. If you really want to "
+            "override, add --force (this recomputes all historical genomes from "
+            "IntraGenomeStage, at your own risk); otherwise keep the parameters identical to "
+            "the historical run, or delete linc_work under the -o directory and rerun a "
+            "complete `linc run`."
         )
 
     @staticmethod
@@ -292,10 +298,16 @@ class Pipeline:
             cleanup_intermediate=not config.keep_intermediate,
             edge_completion_mode=config.edge_completion_mode,
         )
-        return {
-            genome_id: intra_stage.run(genome)
-            for genome_id, genome in loaded_genomes.items()
-        }
+        results: Dict[str, GenomeIntraResult] = {}
+        total = len(loaded_genomes)
+        for idx, (genome_id, genome) in enumerate(loaded_genomes.items(), start=1):
+            result = intra_stage.run(genome)
+            results[genome_id] = result
+            logger.info(
+                "Intra [%d/%d] %s: %d genes -> %d representatives",
+                idx, total, genome_id, result.n_genes, result.n_representatives,
+            )
+        return results
 
     def _run_join(
         self,
@@ -361,7 +373,7 @@ class Pipeline:
         collapse_map = compute_collapse_map(
             join_result, intra_results, config.cutoff_ii, config.cutoff_c
         )
-        logger.info("family_mode=collapsed: 折叠 %d 个基因", len(collapse_map))
+        logger.debug("family_mode=collapsed: collapsed %d gene(s)", len(collapse_map))
         return collapse_map
 
     def _run_family(

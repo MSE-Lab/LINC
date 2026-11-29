@@ -281,7 +281,7 @@ def test_mega_cluster_warning_is_logged_but_does_not_skip_completion(caplog):
     with caplog.at_level(logging.WARNING):
         result = stage.run(genomes, intra_results, incremental_result)
 
-    assert any("超过阈值" in record.message for record in caplog.records)
+    assert any("exceeding the threshold" in record.message for record in caplog.records)
     # 即使触发了 warning, 补边依然完整执行(不自动降级/拆分)
     actual_pairs = {frozenset((e.source, e.target)) for e in result.edges}
     assert frozenset(("A|2", "B|2")) in actual_pairs
@@ -304,7 +304,7 @@ def test_mega_cluster_warning_not_triggered_when_threshold_not_exceeded():
         stage.run(genomes, intra_results, incremental_result)
     finally:
         logger.removeHandler(handler)
-    assert not any("超过阈值" in r.getMessage() for r in records)
+    assert not any("exceeding the threshold" in r.getMessage() for r in records)
 
 
 def test_full_mode_uses_persisted_genome_index_not_align_query_vs_subject(monkeypatch):

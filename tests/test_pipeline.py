@@ -741,9 +741,9 @@ def test_check_genome_indexes_message_differs_between_resume_and_append(tmp_path
         config=PipelineConfig(edge_completion_mode="full"),
     )
 
-    with pytest.raises(IndexMissingError, match="--resume 失败"):
+    with pytest.raises(IndexMissingError, match="--resume failed"):
         pipeline._check_genome_indexes(intra_results)
-    with pytest.raises(IndexMissingError, match="--append 失败"):
+    with pytest.raises(IndexMissingError, match="--append failed"):
         pipeline._check_genome_indexes(intra_results, action="append")
     with pytest.raises(ValueError):
         pipeline._check_genome_indexes(intra_results, action="bogus")

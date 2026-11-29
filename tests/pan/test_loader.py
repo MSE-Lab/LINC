@@ -47,7 +47,7 @@ def _write_wrong_schema_genomes(state_dir):
 
 
 def test_missing_state_dir_raises(tmp_path):
-    with pytest.raises(ReportInputError, match="未找到 state 目录"):
+    with pytest.raises(ReportInputError, match="State directory not found"):
         load_state(str(tmp_path / "no_such_run"))
 
 
@@ -55,7 +55,7 @@ def test_missing_required_files_raises(tmp_path):
     out = tmp_path / "out"
     # 只有空的 state 目录, 没有任何必需文件。
     (out / "linc_work" / "state").mkdir(parents=True)
-    with pytest.raises(ReportInputError, match="缺少必需文件"):
+    with pytest.raises(ReportInputError, match="missing required file"):
         load_state(str(out))
 
 
@@ -109,5 +109,5 @@ def test_schema_version_mismatch_raises(tmp_path):
     repo = FileRepository(str(state_dir))
     repo.save_families([])
 
-    with pytest.raises(ReportInputError, match="schema 版本不兼容"):
+    with pytest.raises(ReportInputError, match="Incompatible state schema version"):
         load_state(str(out))

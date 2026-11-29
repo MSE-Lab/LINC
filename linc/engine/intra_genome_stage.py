@@ -187,8 +187,8 @@ class IntraGenomeStage:
             genome_index=genome_index,
             pairwise_hits=pairwise_hits,
         )
-        logger.info(
-            "IntraGenomeStage 完成: genome_id=%s n_genes=%d n_clusters=%d "
+        logger.debug(
+            "IntraGenomeStage done: genome_id=%s n_genes=%d n_clusters=%d "
             "n_representatives=%d",
             genome.genome_id, n_genes, result.n_clusters, result.n_representatives,
         )

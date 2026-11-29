@@ -81,8 +81,8 @@ def build_pan_genome_data(
             gid = gene_to_genome.get(gene_id)
             if gid is None:
                 # state 应当自洽; 防御性跳过(不影响分类主干)。
-                logger.warning("家族 %s 的基因 %s 未在 genomes 中找到, 已忽略",
-                               fam.family_id, gene_id)
+                logger.warning("Gene %s of family %s was not found in genomes; ignored",
+                               gene_id, fam.family_id)
                 continue
             copy_counts[gid] = copy_counts.get(gid, 0) + 1
 

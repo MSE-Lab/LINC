@@ -65,7 +65,8 @@ def _setup_logging(verbose: bool) -> None:
     level = logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(
         level=level,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%H:%M:%S",
         stream=sys.stdout,
     )
 
@@ -100,7 +101,7 @@ def _validate_cutoff_range(option_name: str, value: float) -> None:
     """校验阈值类参数落在 [0, 1] 区间内, 否则直接退出并提示。"""
     if not 0.0 <= value <= 1.0:
         typer.secho(
-            f"{option_name} 必须在 [0, 1] 范围内, 当前为: {value}",
+            f"{option_name} must be within [0, 1], got: {value}",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
@@ -258,7 +259,7 @@ def _detect_existing_state(repository: FileRepository) -> List[str]:
         if repository.load_input_signature() is not None:
             found.append("input_signature")
     except StateCorruptedError:
-        found.append("input_signature(已损坏)")
+        found.append("input_signature (corrupted)")
     for name, has in (
         ("genomes", repository.has_genomes()),
         ("intra_results", repository.has_intra_results()),
@@ -411,7 +412,7 @@ def run(
     _setup_logging(verbose)
 
     if not os.path.isdir(input_dir):
-        typer.secho(f"输入目录不存在: {input_dir}", fg=typer.colors.RED, err=True)
+        typer.secho(f"Input directory does not exist: {input_dir}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
 
     _validate_cutoff_range("--cutoff-i", cutoff_i)
@@ -419,104 +420,107 @@ def run(
     _validate_cutoff_range("--cutoff-c", cutoff_c)
     if cutoff_i > cutoff_ii:
         typer.secho(
-            f"--cutoff-i 不应大于 --cutoff-ii(当前 cutoff_i={cutoff_i}, "
-            f"cutoff_ii={cutoff_ii}): cutoff_ii 是更高置信的阈值, "
-            "若 cutoff_i > cutoff_ii 会产出语义错乱的结果。",
+            f"--cutoff-i must not exceed --cutoff-ii (got cutoff_i={cutoff_i}, "
+            f"cutoff_ii={cutoff_ii}): cutoff_ii is the higher-confidence threshold, "
+            "and cutoff_i > cutoff_ii would produce semantically inconsistent results.",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
     if cov_mode not in VALID_COV_MODES:
         typer.secho(
-            f"--cov-mode 取值非法: {cov_mode}(可选: {', '.join(str(m) for m in VALID_COV_MODES)})",
+            f"Invalid --cov-mode: {cov_mode} (choose from: {', '.join(str(m) for m in VALID_COV_MODES)})",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
     if max_per_cluster < 1:
         typer.secho(
-            f"--max-per-cluster 必须 >= 1, 当前为: {max_per_cluster}",
+            f"--max-per-cluster must be >= 1, got: {max_per_cluster}",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
     if threads < 0:
         typer.secho(
-            f"--threads 必须 >= 0, 当前为: {threads}",
+            f"--threads must be >= 0, got: {threads}",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
     if evalue <= 0:
         typer.secho(
-            f"--evalue 必须 > 0, 当前为: {evalue}",
+            f"--evalue must be > 0, got: {evalue}",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
     if touch_evalue is not None and touch_evalue <= 0:
         typer.secho(
-            f"--touch-evalue 必须 > 0(或省略表示最宽松), 当前为: {touch_evalue}",
+            f"--touch-evalue must be > 0 (or omitted for the most relaxed setting), got: {touch_evalue}",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
     if touch_evalue is not None and touch_evalue >= evalue:
         typer.secho(
-            f"警告: --touch-evalue ({touch_evalue}) >= --evalue ({evalue}), "
-            "接触判据不会比搜索阶段更严格, 该选项将不起实际收紧效果。",
+            f"Warning: --touch-evalue ({touch_evalue}) >= --evalue ({evalue}); "
+            "the touching criterion is not stricter than the search stage, so this option has no tightening effect.",
             fg=typer.colors.YELLOW, err=True,
         )
     if family_mode not in ("full_graph", "collapsed"):
         typer.secho(
-            f"--family-mode 取值非法: {family_mode}(可选: full_graph, collapsed)",
+            f"Invalid --family-mode: {family_mode} (choose from: full_graph, collapsed)",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
     if edge_completion_mode not in VALID_EDGE_COMPLETION_MODES:
         typer.secho(
-            f"--edge-completion-mode 取值非法: {edge_completion_mode}"
-            f"(可选: {', '.join(VALID_EDGE_COMPLETION_MODES)})",
+            f"Invalid --edge-completion-mode: {edge_completion_mode} "
+            f"(choose from: {', '.join(VALID_EDGE_COMPLETION_MODES)})",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
     if mega_cluster_warning_threshold is not None and mega_cluster_warning_threshold < 1:
         typer.secho(
-            f"--mega-cluster-warning-threshold 必须 >= 1, 当前为: {mega_cluster_warning_threshold}",
+            f"--mega-cluster-warning-threshold must be >= 1, got: {mega_cluster_warning_threshold}",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
     if inflation <= 0:
         typer.secho(
-            f"--inflation 必须 > 0, 当前为: {inflation}",
+            f"--inflation must be > 0, got: {inflation}",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
     if mcl_min_component_size < 1:
         typer.secho(
-            f"--mcl-min-component-size 必须 >= 1, 当前为: {mcl_min_component_size}",
+            f"--mcl-min-component-size must be >= 1, got: {mcl_min_component_size}",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
     if edge_weight_mode not in VALID_EDGE_WEIGHT_MODES:
         typer.secho(
-            f"--edge-weight-mode 取值非法: {edge_weight_mode}"
-            f"(可选: {', '.join(VALID_EDGE_WEIGHT_MODES)})",
+            f"Invalid --edge-weight-mode: {edge_weight_mode} "
+            f"(choose from: {', '.join(VALID_EDGE_WEIGHT_MODES)})",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
     _validate_cutoff_range("--edge-weight-alpha", edge_weight_alpha)
     if aligner_backend not in ("mmseqs", "diamond"):
         typer.secho(
-            f"未知的 --aligner 取值: {aligner_backend}(可选: mmseqs | diamond)",
+            f"Unknown --aligner value: {aligner_backend} (choose from: mmseqs | diamond)",
             fg=typer.colors.RED,
             err=True,
         )
         raise typer.Exit(code=1)
     if resume and append_dir is not None:
         typer.secho(
-            "--resume 不能与 -a/--append 同时使用: --resume 是接续上次中断的"
-            "运行(不引入新数据), -a 是追加新基因组(要求历史结果已完整), "
-            "二者语义互斥。",
+            "--resume cannot be combined with -a/--append: --resume continues an "
+            "interrupted run (no new data), while -a appends new genomes to a "
+            "completed run; the two are mutually exclusive.",
             fg=typer.colors.RED, err=True,
         )
         raise typer.Exit(code=1)
     if append_dir is not None and not os.path.isdir(append_dir):
-        typer.secho(f"-a/--append 指向的目录不存在: {append_dir}", fg=typer.colors.RED, err=True)
+        typer.secho(
+            f"Directory given to -a/--append does not exist: {append_dir}",
+            fg=typer.colors.RED, err=True,
+        )
         raise typer.Exit(code=1)
 
     genome_files = discover_fasta_files(input_dir)
@@ -525,7 +529,7 @@ def run(
         # 后继续执行整个 pipeline, 最终产出空的 Orthogroups.txt, 容易让
         # 用户误以为流程正常完成; 改为直接报错退出。
         typer.secho(
-            f"输入目录下未发现任何 FASTA 文件(*.fasta/*.fa/*.faa): {input_dir}",
+            f"No FASTA files (*.fasta/*.fa/*.faa) found in the input directory: {input_dir}",
             fg=typer.colors.RED,
             err=True,
         )
@@ -556,12 +560,12 @@ def run(
             raise typer.Exit(code=1)
         if aligner is None:
             typer.secho(
-                f"未知的 --aligner 取值: {aligner_backend}(可选: mmseqs | diamond)",
+                f"Unknown --aligner value: {aligner_backend} (choose from: mmseqs | diamond)",
                 fg=typer.colors.RED,
                 err=True,
             )
             raise typer.Exit(code=1)
-        logger.info("比对后端: %s", aligner_backend)
+        logger.debug("Aligner backend: %s", aligner_backend)
 
         state_dir = os.path.join(output_dir, "linc_work", "state")
         repository = FileRepository(state_dir)
@@ -570,7 +574,7 @@ def run(
         # 未完成批量提交(前滚或清理), 否则下面的 has_*()/签名检查会看到半成品状态。
         try:
             if repository.recover_pending_commit():
-                logger.warning("已恢复上次未完成的状态提交, 状态目录恢复一致")
+                logger.warning("Recovered an unfinished state commit from a previous run; state is consistent again")
         except StateCorruptedError as exc:
             typer.secho(str(exc), fg=typer.colors.RED, err=True)
             raise typer.Exit(code=1)
@@ -583,11 +587,12 @@ def run(
             existing_state = _detect_existing_state(repository)
             if existing_state:
                 typer.secho(
-                    f"-o {output_dir} 下已存在历史运行状态(linc_work/state: "
-                    f"{', '.join(existing_state)}), 但本次未指定 --resume 或 -a/--append。"
-                    "为避免覆盖旧结果或复用旧批次的比对索引, 已中止运行。"
-                    "请选择: (1) 加 --resume 续跑上次运行; (2) 加 -a/--append 追加新基因组; "
-                    "(3) 清理该 -o 目录, 或换一个新的输出目录后重新运行。",
+                    f"Existing run state found under -o {output_dir} (linc_work/state: "
+                    f"{', '.join(existing_state)}), but neither --resume nor -a/--append was given. "
+                    "Aborted to avoid overwriting old results or reusing alignment indexes from an "
+                    "earlier batch. Choose one: (1) add --resume to continue the previous run; "
+                    "(2) add -a/--append to append new genomes; "
+                    "(3) clean that -o directory or use a new output directory and run again.",
                     fg=typer.colors.RED, err=True,
                 )
                 raise typer.Exit(code=1)
@@ -600,8 +605,8 @@ def run(
                 raise typer.Exit(code=1)
             if historical_signature is None:
                 typer.secho(
-                    f"-o {output_dir} 下未找到历史运行记录(linc_work/state), "
-                    "--resume/-a 需要先有一次 `linc run` 的历史运行。",
+                    f"No previous run record found under -o {output_dir} (linc_work/state); "
+                    "--resume/-a requires an earlier `linc run` in that directory.",
                     fg=typer.colors.RED, err=True,
                 )
                 raise typer.Exit(code=1)
@@ -614,17 +619,17 @@ def run(
             if is_legacy_format:
                 current_signature = sorted(os.path.basename(f) for f in genome_files)
                 logger.warning(
-                    "历史 input_signature 为旧版格式(仅 basename), 本次校验退化为"
-                    "仅比对文件名, 无法感知文件内容是否被替换; 建议重新完整运行一次"
-                    "以升级签名格式。"
+                    "Historical input_signature uses the legacy format (basename only); the check "
+                    "falls back to comparing file names and cannot detect replaced file content. "
+                    "Consider a fresh full run to upgrade the signature format."
                 )
             else:
                 current_signature = build_input_signature(genome_files)
             if current_signature != historical_signature:
                 typer.secho(
-                    f"-i {input_dir} 下发现的基因组文件集合与历史记录不一致"
-                    "(--resume/-a 要求 -i 始终指向同一份历史基础数据集, 不允许变化): "
-                    f"历史={historical_signature}, 本次={current_signature}",
+                    f"The genome file set found under -i {input_dir} does not match the recorded "
+                    "history (--resume/-a requires -i to always point to the same original base "
+                    f"dataset): history={historical_signature}, current={current_signature}",
                     fg=typer.colors.RED, err=True,
                 )
                 raise typer.Exit(code=1)
@@ -641,9 +646,9 @@ def run(
             ]
             if missing_stages:
                 typer.secho(
-                    f"-a/--append 要求 -o {output_dir} 下是一次完整运行的结果, "
-                    f"但缺少以下 Stage 的历史产出: {', '.join(missing_stages)}; "
-                    "请先用 --resume 补全上次运行, 再执行 --append。",
+                    f"-a/--append requires -o {output_dir} to hold a completed run, "
+                    f"but these stages have no stored output: {', '.join(missing_stages)}; "
+                    "finish the previous run with --resume first, then run --append.",
                     fg=typer.colors.RED, err=True,
                 )
                 raise typer.Exit(code=1)
@@ -691,21 +696,27 @@ def run(
                     # 空目录(或目录内无受支持的FASTA文件)时, 此前会"成功"退出
                     # 但实际未追加任何内容, 容易让用户误以为追加生效; 改为报错。
                     typer.secho(
-                        f"-a/--append 指向的目录下未发现任何 FASTA 文件"
-                        f"(*.fasta/*.fa/*.faa): {append_dir}",
+                        f"No FASTA files (*.fasta/*.fa/*.faa) found in the -a/--append "
+                        f"directory: {append_dir}",
                         fg=typer.colors.RED, err=True,
                     )
                     raise typer.Exit(code=1)
                 logger.info(
-                    "追加模式(--append): 发现 %d 个新基因组候选文件(目录=%s)",
-                    len(new_genome_files), append_dir,
+                    "Append mode: %d new genome file(s) found in %s (backend=%s, output=%s)",
+                    len(new_genome_files), append_dir, aligner_backend, output_dir,
                 )
                 result = pipeline.append(new_genome_files, force=force)
             elif resume:
-                logger.info("断点续跑(--resume): 共 %d 个候选文件", len(genome_files))
+                logger.info(
+                    "Resume mode: %d genome file(s) (backend=%s, output=%s)",
+                    len(genome_files), aligner_backend, output_dir,
+                )
                 result = pipeline.resume(genome_files, force=force)
             else:
-                logger.info("开始加载基因组, 共发现 %d 个候选文件", len(genome_files))
+                logger.info(
+                    "Starting run: %d genome file(s) (backend=%s, output=%s)",
+                    len(genome_files), aligner_backend, output_dir,
+                )
                 result = pipeline.run(genome_files)
         except (
             GenomeIdConflictError,
@@ -725,51 +736,20 @@ def run(
         with open(summary_path, "w", encoding="utf-8") as fh:
             json.dump(summary, fh, ensure_ascii=False, indent=2)
 
-        typer.echo(
-            f"基因组加载完成: 共 {summary['total_genomes']} 个, "
-            f"成功 {summary['loaded_count']} 个, 失败 {summary['failed_count']} 个"
-        )
-        if summary["failed_count"]:
-            typer.secho(
-                f"失败的基因组: {', '.join(summary['failed_genome_ids'])}",
-                fg=typer.colors.YELLOW,
-            )
-        typer.echo(f"摘要已写入: {summary_path}")
-
         intra_summary = _build_intra_summary(result.intra_results)
         intra_summary_path = os.path.join(output_dir, "intra_summary.json")
         with open(intra_summary_path, "w", encoding="utf-8") as fh:
             json.dump(intra_summary, fh, ensure_ascii=False, indent=2)
-
-        typer.echo(
-            f"基因组内自聚类完成: 共 {intra_summary['total_genes']} 个基因, "
-            f"压缩为 {intra_summary['total_representatives']} 个代表 "
-            f"(压缩率 {intra_summary['compression_ratio']:.2%})"
-        )
-        typer.echo(f"摘要已写入: {intra_summary_path}")
 
         join_summary = _build_join_summary(result.join_result)
         join_summary_path = os.path.join(output_dir, "join_summary.json")
         with open(join_summary_path, "w", encoding="utf-8") as fh:
             json.dump(join_summary, fh, ensure_ascii=False, indent=2)
 
-        typer.echo(
-            f"增量并入全局代表库完成: 最终 {join_summary['n_clusters_final']} 个簇, "
-            f"{join_summary['n_representatives_final']} 个全局代表, "
-            f"{join_summary['n_ssn_edges']} 条 SSN 边"
-        )
-        typer.echo(f"摘要已写入: {join_summary_path}")
-
         ssn_summary = _build_ssn_summary(result.complete_ssn)
         ssn_summary_path = os.path.join(output_dir, "ssn_summary.json")
         with open(ssn_summary_path, "w", encoding="utf-8") as fh:
             json.dump(ssn_summary, fh, ensure_ascii=False, indent=2)
-
-        typer.echo(
-            f"SSN 构建完成(edge_completion_mode={edge_completion_mode}): "
-            f"共 {ssn_summary['n_edges']} 条边"
-        )
-        typer.echo(f"摘要已写入: {ssn_summary_path}")
 
         family_summary = _build_family_summary(
             result.families, inflation, edge_weight_mode, mcl_min_component_size,
@@ -785,10 +765,31 @@ def run(
         gene_genome_path = os.path.join(output_dir, "gene_genome.tsv")
         _write_gene_genome_tsv(result.genomes, gene_genome_path)
 
-        typer.echo(f"MCL 亚家族细分完成: 共 {family_summary['n_families']} 个直系同源家族")
-        typer.echo(f"摘要已写入: {family_summary_path}")
-        typer.echo(f"Orthogroups 已写入: {orthogroups_path}")
-        typer.echo(f"基因-基因组对照表已写入: {gene_genome_path}")
+        # Final summary block (the per-stage *_summary.json files are still written).
+        typer.echo("")
+        typer.echo(
+            f"Genomes: {summary['loaded_count']} loaded, {summary['failed_count']} failed"
+        )
+        if summary["failed_count"]:
+            typer.secho(
+                f"Failed genomes: {', '.join(summary['failed_genome_ids'])}",
+                fg=typer.colors.YELLOW,
+            )
+        typer.echo(
+            f"Representatives: {intra_summary['total_genes']} genes -> "
+            f"{intra_summary['total_representatives']} "
+            f"({intra_summary['compression_ratio']:.1%})"
+        )
+        typer.echo(
+            f"Clusters: {join_summary['n_clusters_final']}, "
+            f"SSN edges: {ssn_summary['n_edges']} "
+            f"(edge completion: {edge_completion_mode})"
+        )
+        typer.echo(f"Families: {family_summary['n_families']} orthogroups")
+        typer.echo(
+            f"Outputs: {orthogroups_path}, {gene_genome_path}, "
+            f"{os.path.join(output_dir, '*_summary.json')}"
+        )
     finally:
         lock_cm.__exit__(None, None, None)
 
@@ -844,7 +845,7 @@ def pan(
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
 
-    typer.echo(f"报告已生成: {target}")
+    typer.echo(f"Report generated: {target}")
     if not quiet:
         typer.echo(f"  run_summary.json: {os.path.join(target, 'run_summary.json')}")
         typer.echo(f"  report.html: {os.path.join(target, 'report.html')}")

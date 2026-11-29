@@ -57,7 +57,7 @@ class GenomeIdConflictError(ValueError):
         detail = "; ".join(
             f"{genome_id} -> {paths}" for genome_id, paths in conflicts.items()
         )
-        super().__init__(f"检测到重名的 genome_id, 已中断加载: {detail}")
+        super().__init__(f"Duplicate genome_id detected, loading aborted: {detail}")
 
 
 _MAX_REPORTED_ID_ISSUES = 10
@@ -89,18 +89,19 @@ class DuplicateSequenceIdError(ValueError):
             shown = list(duplicates.items())[:_MAX_REPORTED_ID_ISSUES]
             detail = "; ".join(f"{seq_id} -> {locs}" for seq_id, locs in shown)
             more = len(duplicates) - len(shown)
-            suffix = f" ...(另有 {more} 个重复 ID 未列出)" if more > 0 else ""
-            parts.append(f"共 {len(duplicates)} 个重复的序列 ID: {detail}{suffix}")
+            suffix = f" ... ({more} more duplicate ID(s) not shown)" if more > 0 else ""
+            parts.append(f"{len(duplicates)} duplicated sequence ID(s): {detail}{suffix}")
         if empty_headers:
             shown_empty = empty_headers[:_MAX_REPORTED_ID_ISSUES]
             more = len(empty_headers) - len(shown_empty)
-            suffix = f" ...(另有 {more} 处未列出)" if more > 0 else ""
+            suffix = f" ... ({more} more not shown)" if more > 0 else ""
             parts.append(
-                f"共 {len(empty_headers)} 条记录的 header 为空: {shown_empty}{suffix}"
+                f"{len(empty_headers)} record(s) with an empty header: {shown_empty}{suffix}"
             )
         super().__init__(
-            "序列 ID 校验失败, 已中断加载(基因组内与跨基因组的序列 ID 均须唯一且非空, "
-            "建议给 header 加上基因组前缀, 如 '>基因组名|基因ID'): " + "; ".join(parts)
+            "Sequence ID check failed, loading aborted (sequence IDs must be unique and "
+            "non-empty both within a genome and across genomes; consider prefixing headers "
+            "with the genome name, e.g. '>genome_name|gene_id'): " + "; ".join(parts)
         )
 
 
@@ -118,14 +119,15 @@ class InvalidSequenceError(ValueError):
         self.issues = issues
         shown = issues[:_MAX_REPORTED_ID_ISSUES]
         detail = "; ".join(
-            f"{name}: {seq_id} 含非法字符 {chars!r}" for name, seq_id, chars in shown
+            f"{name}: {seq_id} contains invalid character(s) {chars!r}" for name, seq_id, chars in shown
         )
         more = len(issues) - len(shown)
-        suffix = f" ...(另有 {more} 条未列出)" if more > 0 else ""
+        suffix = f" ... ({more} more not shown)" if more > 0 else ""
         super().__init__(
-            f"序列内容校验失败, 已中断加载(共 {len(issues)} 条序列含非法字符; 合法字符为 "
-            f"20 种标准氨基酸及 BZJXUO, 末尾的单个 '*' 会被自动去除, 序列中间不允许 '*'; "
-            f"请清洗输入后重新运行): {detail}{suffix}"
+            f"Sequence content check failed, loading aborted ({len(issues)} sequence(s) "
+            f"contain invalid characters; valid characters are the 20 standard amino acids "
+            f"plus BZJXUO, a single trailing '*' is stripped automatically, and '*' is not "
+            f"allowed inside a sequence; clean the input and run again): {detail}{suffix}"
         )
 
 
@@ -207,7 +209,7 @@ def _parse_fasta(file_path: str) -> Iterator[Tuple[str, str]]:
                         yield header, sequence
                     else:
                         logger.warning(
-                            "FASTA 记录序列为空,已跳过: file_path=%s header=%r",
+                            "FASTA record has an empty sequence; skipped: file_path=%s header=%r",
                             file_path, header,
                         )
                 header = line[1:].strip()
@@ -216,7 +218,7 @@ def _parse_fasta(file_path: str) -> Iterator[Tuple[str, str]]:
             else:
                 if not seen_header:
                     logger.warning(
-                        "FASTA 文件在首个 '>' 之前出现序列行,已忽略: file_path=%s",
+                        "FASTA file has sequence lines before the first '>'; ignored: file_path=%s",
                         file_path,
                     )
                     continue
@@ -227,7 +229,7 @@ def _parse_fasta(file_path: str) -> Iterator[Tuple[str, str]]:
                 yield header, sequence
             else:
                 logger.warning(
-                    "FASTA 记录序列为空,已跳过: file_path=%s header=%r",
+                    "FASTA record has an empty sequence; skipped: file_path=%s header=%r",
                     file_path, header,
                 )
 
@@ -286,7 +288,7 @@ class GenomeLoadStage:
             )
             result[genome_id] = genome
         if invalid_issues:
-            logger.error("序列内容校验失败: %d 条序列含非法字符, 中断加载", len(invalid_issues))
+            logger.error("Sequence content check failed: %d sequence(s) contain invalid characters; aborting", len(invalid_issues))
             raise InvalidSequenceError(invalid_issues)
         self._check_sequence_id_uniqueness(result, existing_genomes)
         self._log_summary(result)
@@ -306,7 +308,7 @@ class GenomeLoadStage:
         for genome in existing_genomes.values():
             if genome.status != GenomeStatus.LOADED:
                 continue
-            label = f"{genome.source_file_name}[历史]"
+            label = f"{genome.source_file_name}[history]"
             for gene in genome.genes:
                 if gene.original_header is not None:
                     first_seen.setdefault(gene.original_header, label)
@@ -321,7 +323,7 @@ class GenomeLoadStage:
                 header = gene.original_header
                 if header is None:
                     local_id = gene.gene_id.rsplit("|", 1)[-1]
-                    empty_headers.append(f"{name}: 第 {local_id} 条记录")
+                    empty_headers.append(f"{name}: record #{local_id}")
                 elif header in first_seen:
                     duplicates.setdefault(header, [first_seen[header]]).append(name)
                 else:
@@ -329,7 +331,7 @@ class GenomeLoadStage:
 
         if duplicates or empty_headers:
             logger.error(
-                "序列 ID 校验失败: 重复 ID %d 个, 空 header %d 条, 中断加载",
+                "Sequence ID check failed: %d duplicate ID(s), %d empty header(s); aborting",
                 len(duplicates), len(empty_headers),
             )
             raise DuplicateSequenceIdError(duplicates, empty_headers)
@@ -374,9 +376,9 @@ class GenomeLoadStage:
         if existing_source_file_names:
             for name, paths in files_by_name.items():
                 if name in existing_source_file_names:
-                    conflicts[name] = conflicts.get(name, []) + paths + ["<历史已存在>"]
+                    conflicts[name] = conflicts.get(name, []) + paths + ["<already in history>"]
         if conflicts:
-            logger.error("检测到重名的基因组文件名, 中断加载: %s", conflicts)
+            logger.error("Duplicate genome file names detected; aborting: %s", conflicts)
             raise GenomeIdConflictError(conflicts)
 
     @staticmethod
@@ -399,7 +401,7 @@ class GenomeLoadStage:
             invalid_issues = []
         if not os.path.isfile(file_path):
             logger.warning(
-                "基因组文件不存在,跳过并标记为 FAILED: genome_id=%s file_path=%s",
+                "Genome file does not exist; skipped and marked FAILED: genome_id=%s file_path=%s",
                 genome_id, file_path,
             )
             return Genome(
@@ -424,14 +426,14 @@ class GenomeLoadStage:
                 n_stripped_star += stripped_star
                 if not sequence:
                     logger.warning(
-                        "FASTA 记录规范化后序列为空,已跳过: file_path=%s header=%r",
+                        "FASTA record is empty after normalization; skipped: file_path=%s header=%r",
                         file_path, header,
                     )
                     continue
                 residues = set(sequence)
                 invalid_chars = residues - _VALID_RESIDUES
                 if invalid_chars:
-                    seq_id = header.split()[0] if header else f"第 {local_id} 条记录"
+                    seq_id = header.split()[0] if header else f"record #{local_id}"
                     invalid_issues.append(
                         (source_file_name, seq_id, "".join(sorted(invalid_chars)))
                     )
@@ -456,7 +458,7 @@ class GenomeLoadStage:
             # UnicodeDecodeError 不是 OSError 子类: 非 UTF-8 文件按单文件失败处理,
             # 不用 errors="replace" 以免静默改写序列 ID(问题17, 2026-11-29 与用户确认)。
             logger.warning(
-                "基因组文件读取失败(含非 UTF-8 编码),标记为 FAILED: genome_id=%s file_path=%s",
+                "Failed to read genome file (including non-UTF-8 encoding); marked FAILED: genome_id=%s file_path=%s",
                 genome_id, file_path, exc_info=True,
             )
             return Genome(
@@ -469,7 +471,7 @@ class GenomeLoadStage:
 
         if not genes:
             logger.warning(
-                "基因组文件为空(未解析出任何序列),标记为 FAILED: genome_id=%s file_path=%s",
+                "Genome file is empty (no sequences parsed); marked FAILED: genome_id=%s file_path=%s",
                 genome_id, file_path,
             )
             return Genome(
@@ -482,13 +484,13 @@ class GenomeLoadStage:
 
         if n_stripped_ws or n_uppercased or n_stripped_star:
             logger.warning(
-                "序列已自动规范化: genome_id=%s file_path=%s 去除内部空白 %d 条, "
-                "小写转大写 %d 条, 去除末尾 '*' %d 条",
+                "Sequences normalized automatically: genome_id=%s file_path=%s "
+                "internal whitespace removed in %d, upper-cased %d, trailing '*' stripped in %d",
                 genome_id, file_path, n_stripped_ws, n_uppercased, n_stripped_star,
             )
         if n_nucleotide_like / len(genes) > _NUCLEOTIDE_SUSPECT_RATIO:
             logger.warning(
-                "疑似核酸序列(%d/%d 条序列仅由 ACGTUN 组成, LINC 需要蛋白序列): "
+                "Suspected nucleotide sequences (%d/%d sequences consist only of ACGTUN; LINC needs protein sequences): "
                 "genome_id=%s file_path=%s",
                 n_nucleotide_like, len(genes), genome_id, file_path,
             )
@@ -508,8 +510,8 @@ class GenomeLoadStage:
         failed = [g for g in genomes.values() if g.status == GenomeStatus.FAILED]
         total_genes = sum(len(g.genes) for g in loaded)
         logger.info(
-            "GenomeLoadStage 完成: 共 %d 个基因组, 成功 %d 个, 失败 %d 个, 成功基因组共 %d 条基因",
+            "Genomes loaded: %d total, %d ok, %d failed (%d genes)",
             total, len(loaded), len(failed), total_genes,
         )
         for g in failed:
-            logger.warning("基因组加载失败: genome_id=%s file_path=%s", g.genome_id, g.file_path)
+            logger.warning("Genome failed to load: genome_id=%s file_path=%s", g.genome_id, g.file_path)

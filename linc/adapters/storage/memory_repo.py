@@ -113,7 +113,7 @@ class MemoryRepository:
         }
         unknown = [key for key in entries if key not in savers]
         if unknown:
-            raise KeyError(f"未知的状态键: {unknown}")
+            raise KeyError(f"Unknown state key(s): {unknown}")
         for key, obj in entries.items():
             savers[key](obj)
 

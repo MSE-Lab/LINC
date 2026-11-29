@@ -56,7 +56,7 @@ def test_run_loads_genomes_and_writes_summary(tmp_path):
     )
 
     assert result.exit_code == 0
-    assert "成功 1 个" in result.stdout
+    assert "1 loaded" in result.stdout
 
     summary_path = output_dir / "load_summary.json"
     assert summary_path.exists()
@@ -82,7 +82,7 @@ def test_run_reports_failed_genomes_without_crashing(tmp_path):
     )
 
     assert result.exit_code == 0
-    assert "失败 1 个" in result.stdout
+    assert "1 failed" in result.stdout
 
     summary = json.loads((output_dir / "load_summary.json").read_text(encoding="utf-8"))
     failed_id = summary["failed_genome_ids"][0]
@@ -170,7 +170,7 @@ def test_run_writes_intra_summary_for_loaded_genomes(tmp_path):
     )
 
     assert result.exit_code == 0
-    assert "基因组内自聚类完成" in result.stdout
+    assert "Representatives:" in result.stdout
 
     intra_summary_path = output_dir / "intra_summary.json"
     assert intra_summary_path.exists()
@@ -213,7 +213,7 @@ def test_run_writes_join_summary_across_genomes(tmp_path):
     )
 
     assert result.exit_code == 0
-    assert "增量并入全局代表库完成" in result.stdout
+    assert "Clusters:" in result.stdout
 
     join_summary_path = output_dir / "join_summary.json"
     assert join_summary_path.exists()
@@ -258,7 +258,7 @@ def test_run_writes_ssn_summary_with_default_mode(tmp_path):
     )
 
     assert result.exit_code == 0
-    assert "SSN 构建完成" in result.stdout
+    assert "SSN edges:" in result.stdout
 
     ssn_summary_path = output_dir / "ssn_summary.json"
     assert ssn_summary_path.exists()
@@ -354,7 +354,7 @@ def test_run_missing_aligner_binary_exits_cleanly_without_traceback(tmp_path, mo
     output_dir = tmp_path / "out"
 
     def _raise(*args, **kwargs):
-        raise RuntimeError("未找到 mmseqs 可执行文件, 请先安装 mmseqs2")
+        raise RuntimeError("mmseqs executable not found, please install mmseqs2 first")
 
     monkeypatch.setattr(cli_module, "_build_aligner", _raise)
 
@@ -362,7 +362,7 @@ def test_run_missing_aligner_binary_exits_cleanly_without_traceback(tmp_path, mo
 
     assert result.exit_code == 1
     assert result.exception is None or isinstance(result.exception, SystemExit)
-    assert "未找到 mmseqs" in result.stdout or "未找到 mmseqs" in (result.stderr or "")
+    assert "mmseqs executable not found" in result.stdout or "mmseqs executable not found" in (result.stderr or "")
 
 
 def test_run_missing_clustering_binary_exits_cleanly_without_traceback(tmp_path, monkeypatch):
@@ -376,7 +376,7 @@ def test_run_missing_clustering_binary_exits_cleanly_without_traceback(tmp_path,
     output_dir = tmp_path / "out"
 
     def _raise(*args, **kwargs):
-        raise RuntimeError("未找到 mcl 可执行文件, 请先安装 mcl")
+        raise RuntimeError("mcl executable not found, please install mcl first")
 
     monkeypatch.setattr(cli_module, "_build_clustering", _raise)
 
@@ -384,7 +384,7 @@ def test_run_missing_clustering_binary_exits_cleanly_without_traceback(tmp_path,
 
     assert result.exit_code == 1
     assert result.exception is None or isinstance(result.exception, SystemExit)
-    assert "未找到 mcl" in result.stdout or "未找到 mcl" in (result.stderr or "")
+    assert "mcl executable not found" in result.stdout or "mcl executable not found" in (result.stderr or "")
 
 
 def test_run_exits_with_error_when_output_dir_already_locked(tmp_path):
@@ -408,7 +408,7 @@ def test_run_exits_with_error_when_output_dir_already_locked(tmp_path):
         result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
         assert result.exit_code == 1
         assert "pipeline.lock" in (result.stdout or "") + (result.stderr or "") or \
-            "已被另一个正在运行" in (result.stdout or "") + (result.stderr or "")
+            "in use by another running linc" in (result.stdout or "") + (result.stderr or "")
         # 未产出任何 Stage 结果(未触及锁保护范围内的任何文件)。
         assert not (output_dir / "load_summary.json").exists()
     finally:
@@ -463,7 +463,7 @@ def test_run_writes_family_summary_and_orthogroups(tmp_path):
     )
 
     assert result.exit_code == 0
-    assert "MCL 亚家族细分完成" in result.stdout
+    assert "Families:" in result.stdout
 
     family_summary_path = output_dir / "family_summary.json"
     assert family_summary_path.exists()
@@ -690,7 +690,7 @@ def test_run_resume_with_mismatched_input_dir_exits_with_error(tmp_path):
         app, ["run", "-i", str(other_input_dir), "-o", str(output_dir), "--resume"],
     )
     assert result.exit_code != 0
-    assert "历史" in result.stdout or "历史" in (result.stderr or "")
+    assert "history" in result.stdout or "history" in (result.stderr or "")
 
 
 def test_run_resume_with_same_filename_but_changed_content_exits_with_error(tmp_path):
@@ -713,7 +713,7 @@ def test_run_resume_with_same_filename_but_changed_content_exits_with_error(tmp_
         app, ["run", "-i", str(input_dir), "-o", str(output_dir), "--resume"],
     )
     assert result.exit_code != 0
-    assert "历史" in result.stdout or "历史" in (result.stderr or "")
+    assert "history" in result.stdout or "history" in (result.stderr or "")
 
 
 def test_run_resume_with_legacy_basename_only_signature_still_works(tmp_path):
@@ -980,7 +980,7 @@ def test_run_invalid_sequence_characters_exit_with_error(tmp_path):
     assert result.exit_code == 1
     message = result.stdout + (result.stderr or "")
     assert "badseq" in message
-    assert "非法字符" in message
+    assert "invalid character" in message
     assert not (output_dir / "Orthogroups.txt").exists()
 
 

@@ -48,9 +48,9 @@ class MCLClustering:
         self._config = config or MCLConfig()
         if shutil.which("mcl") is None:
             raise RuntimeError(
-                "未找到 mcl 可执行文件, 请确认已安装 mcl 并添加到 PATH"
-                "(推荐: conda install -c bioconda mcl), 或确认当前终端"
-                "已激活正确的 conda 环境。"
+                "mcl executable not found: make sure mcl is installed and on PATH "
+                "(recommended: conda install -c bioconda mcl), or that the right "
+                "conda environment is activated."
             )
 
     def cluster(
@@ -104,7 +104,7 @@ class MCLClustering:
         ]
         if threads:
             cmd.extend(["-te", str(threads)])
-        logger.debug("调用 mcl: %s", " ".join(cmd))
+        logger.debug("Running mcl: %s", " ".join(cmd))
         try:
             subprocess.run(
                 cmd, check=True, capture_output=True, text=True,
@@ -112,13 +112,13 @@ class MCLClustering:
             )
         except subprocess.CalledProcessError as exc:
             raise RuntimeError(
-                f"mcl 执行失败(returncode={exc.returncode}): {exc.stderr}"
+                f"mcl failed (returncode={exc.returncode}): {exc.stderr}"
             ) from exc
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(
-                f"mcl 执行超时(限制 {self._config.timeout_seconds} 秒), "
-                "可能是图规模过大或工具卡死, 可通过 MCLConfig.timeout_seconds "
-                "调大超时限制。"
+                f"mcl timed out (limit {self._config.timeout_seconds} s); "
+                "the graph may be too large or the tool may be stuck; raise "
+                "MCLConfig.timeout_seconds to extend the limit."
             ) from exc
 
         return self._parse_output(output_path)
@@ -137,8 +137,8 @@ class MCLClustering:
     def _require_work_dir(self) -> None:
         if not self._config.work_dir:
             raise ValueError(
-                "MCLConfig.work_dir 未设置: 持久化 mcl 中间文件需要显式指定存放目录"
-                "(CLI 会自动设为 <输出目录>/linc_work/mcl)。"
+                "MCLConfig.work_dir is not set: persisting mcl intermediate files needs an "
+                "explicit directory (the CLI sets it to <output_dir>/linc_work/mcl)."
             )
 
     @staticmethod

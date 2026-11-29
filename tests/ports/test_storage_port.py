@@ -86,6 +86,22 @@ class FakeRepository:
     def load_config(self):
         return self._config
 
+    def commit_state_batch(self, entries):
+        savers = {
+            "genomes": self.save_genomes,
+            "intra_results": self.save_intra_results,
+            "join_result": self.save_join_result,
+            "complete_ssn": self.save_complete_ssn,
+            "families": self.save_families,
+            "input_signature": self.save_input_signature,
+            "config": self.save_config,
+        }
+        for key, obj in entries.items():
+            savers[key](obj)
+
+    def recover_pending_commit(self):
+        return False
+
 
 def test_fake_repository_satisfies_protocol_via_isinstance():
     assert isinstance(FakeRepository(), RepositoryPort)

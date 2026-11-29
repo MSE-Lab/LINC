@@ -110,13 +110,13 @@ class SSNBuilderStage:
         incremental_result: IncrementalResult,
     ) -> CompleteSSN:
         edges: Set[SSNEdge] = set(incremental_result.ssn_edges)
-        logger.info(
-            "SSNBuilderStage 开始: edge_completion_mode=%s, 初始(稀疏)边数=%d",
+        logger.debug(
+            "SSN build started: edge_completion_mode=%s, initial (sparse) edges=%d",
             self._edge_completion_mode, len(edges),
         )
 
         if self._edge_completion_mode == EDGE_COMPLETION_NONE:
-            logger.info("edge_completion_mode=none, 跳过补边, 仅保留稀疏SSN")
+            logger.debug("edge_completion_mode=none: skipping edge completion, keeping the sparse SSN")
             return self._finalize(edges)
 
         self._add_known_intra_genome_edges(
@@ -125,7 +125,7 @@ class SSNBuilderStage:
         )
 
         if self._edge_completion_mode == EDGE_COMPLETION_REPRESENTATIVE_MEMBER:
-            logger.info("SSNBuilderStage 完成(representative_member模式): 共 %d 条边", len(edges))
+            logger.debug("SSN edge completion (representative_member) done: %d edges", len(edges))
             return self._finalize(edges)
 
         genes_by_id: Dict[str, Gene] = {
@@ -135,7 +135,7 @@ class SSNBuilderStage:
             intra_results, incremental_result, genes_by_id, edges
         )
 
-        logger.info("SSNBuilderStage 完成(full模式): 共 %d 条边", len(edges))
+        logger.debug("SSN edge completion (full) done: %d edges", len(edges))
         return self._finalize(edges)
 
     def _finalize(self, edges: Set[SSNEdge]) -> CompleteSSN:
@@ -146,10 +146,14 @@ class SSNBuilderStage:
                 e for e in edges
                 if e.source not in collapsed and e.target not in collapsed
             }
-            logger.info(
-                "collapsed 模式: 丢弃被折叠基因(%d 个)的关联边 %d 条, 剩余 %d 条",
-                len(collapsed), before - len(edges), len(edges),
+            logger.debug(
+                "collapsed mode: dropped %d edge(s) attached to %d collapsed gene(s), %d edge(s) remain",
+                before - len(edges), len(collapsed), len(edges),
             )
+        logger.info(
+            "SSN built: %d edges (edge completion: %s)",
+            len(edges), self._edge_completion_mode,
+        )
         return CompleteSSN(edges=edges, edge_completion_mode=self._edge_completion_mode)
 
     def _add_known_intra_genome_edges(
@@ -359,10 +363,10 @@ class SSNBuilderStage:
                 and n_cross_pairs > self._mega_cluster_warning_threshold
             ):
                 logger.warning(
-                    "SSNBuilderStage: 簇 %s 跨基因组待比对成员对数量(%d)超过阈值"
-                    "(%d), full 模式补边可能耗时较长; 如需加速可考虑改用 "
-                    "--edge-completion-mode representative_member, 或缩小输入规模。"
-                    "(不会自动降级/拆分, 以避免产出有损/近似的SSN)",
+                    "SSNBuilderStage: cluster %s has %d cross-genome member pairs to compare, "
+                    "exceeding the threshold (%d); full edge completion may take a long time. "
+                    "Consider --edge-completion-mode representative_member or a smaller input. "
+                    "(No automatic downgrade or splitting, to avoid a lossy/approximate SSN.)",
                     cluster.cluster_id, n_cross_pairs, self._mega_cluster_warning_threshold,
                 )
 
@@ -399,9 +403,8 @@ class SSNBuilderStage:
                         continue
                     query_genes_by_target_genome.setdefault(genome_b, set()).add(gene_id)
 
-        logger.info(
-            "SSNBuilderStage(full模式): 需要新发起比对的target基因组数=%d"
-            "(与簇数/基因组对数无关)",
+        logger.debug(
+            "SSN full edge completion: number of target genomes needing new alignments=%d",
             len(query_genes_by_target_genome),
         )
 

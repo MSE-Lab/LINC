@@ -103,7 +103,7 @@ class GlobalJoinStage:
         新记录的条目保持原样(范围 A)。省略时行为与原来完全一致。
         """
         order = self._order_d_sort(intra_results)
-        logger.info("Order-D 排序结果: %s", order)
+        logger.debug("Order-D processing order: %s", order)
 
         global_lib = initial_global_lib if initial_global_lib is not None else GlobalRepresentativeLibrary()
         ssn_edges = set(initial_ssn_edges) if initial_ssn_edges is not None else set()
@@ -120,15 +120,15 @@ class GlobalJoinStage:
         for idx, genome_id in enumerate(order, start=1):
             intra = intra_results[genome_id]
             genome = genomes[genome_id]
-            logger.info(
-                "[%d/%d] 正在处理基因组 %s (局部代表数=%d); "
-                "当前全局代表库: %d 个簇 / %d 个代表",
+            logger.debug(
+                "[%d/%d] Processing genome %s (local representatives=%d); "
+                "current global library: %d clusters / %d representatives",
                 idx, total, genome_id, intra.n_representatives,
                 global_lib.n_active_clusters, global_lib.n_representatives,
             )
             self._process_genome(genome, intra, global_lib, ssn_edges)
             logger.info(
-                "[%d/%d] 基因组 %s 处理完成; 全局代表库更新为: %d 个簇 / %d 个代表",
+                "Join [%d/%d] %s: %d clusters, %d representatives",
                 idx, total, genome_id,
                 global_lib.n_active_clusters, global_lib.n_representatives,
             )
@@ -157,8 +157,7 @@ class GlobalJoinStage:
             touching_map=dict(self._touching_map),
         )
         logger.info(
-            "GlobalJoinStage 完成: genomes=%d n_clusters_final=%d "
-            "n_representatives_final=%d",
+            "Join done: %d genomes, %d clusters, %d representatives",
             len(order), result.n_clusters_final, result.n_representatives_final,
         )
         return result
@@ -193,8 +192,9 @@ class GlobalJoinStage:
                         n_remapped += 1
                 self._touching_map[genome_id].add(resolved)
         if n_remapped:
-            logger.info(
-                "继承的 touching_map 中有 %d 条失效簇记录被重映射到现役簇", n_remapped
+            logger.debug(
+                "%d invalidated cluster record(s) in the inherited touching_map were remapped "
+                "to active clusters", n_remapped
             )
 
     def _dump_hits(self, hits: List[AlignmentResult], tag: str) -> None:

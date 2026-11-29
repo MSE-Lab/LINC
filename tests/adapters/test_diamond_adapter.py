@@ -25,7 +25,7 @@ def _gene(gene_id: str, length: int) -> Gene:
 
 def test_missing_binary_raises_clear_error(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: None)
-    with pytest.raises(RuntimeError, match="未找到 diamond"):
+    with pytest.raises(RuntimeError, match="diamond executable not found"):
         DiamondAligner()
 
 
@@ -156,7 +156,7 @@ def test_subprocess_failure_raises_runtime_error(monkeypatch):
     monkeypatch.setattr(subprocess, "run", _fake_run_fail)
 
     aligner = DiamondAligner()
-    with pytest.raises(RuntimeError, match="diamond 命令执行失败"):
+    with pytest.raises(RuntimeError, match="diamond command failed"):
         aligner.align_all_vs_all([_gene("g1|1", 100), _gene("g1|2", 100)])
 
 
@@ -356,7 +356,7 @@ def test_build_index_rebuilds_when_sequence_content_differs(monkeypatch, tmp_pat
     with open(os.path.join(index_dir, "genes.fasta"), encoding="utf-8") as fh:
         assert fh.read() == ">G00001|1\n" + "M" * 50 + "\n"
     assert not os.path.exists(stale_search)
-    assert "G00001" in caplog.text and "已清空旧索引目录并重建" in caplog.text
+    assert "G00001" in caplog.text and "cleared the old index directory and rebuilt" in caplog.text
 
 
 def test_build_index_rebuilds_when_genes_fasta_missing(monkeypatch, tmp_path):
@@ -653,7 +653,7 @@ def test_run_diamond_search_timeout_expired_raises_clear_runtime_error(monkeypat
     monkeypatch.setattr(subprocess, "run", _fake_run)
 
     aligner = DiamondAligner(DiamondConfig(timeout_seconds=5))
-    with pytest.raises(RuntimeError, match="执行超时"):
+    with pytest.raises(RuntimeError, match="timed out"):
         aligner.align_all_vs_all([_gene("g1", 10), _gene("g2", 10)])
 
 

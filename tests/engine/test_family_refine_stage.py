@@ -270,7 +270,7 @@ def test_incomplete_mcl_partition_missing_genes_are_backfilled_as_singletons(cap
     assert len(families) == 2
     member_sets = {frozenset(f.member_genes) for f in families}
     assert member_sets == {frozenset({"A", "B"}), frozenset({"C"})}
-    assert any("缺失" in record.message for record in caplog.records)
+    assert any("missing" in record.message for record in caplog.records)
 
 
 class _CountingClustering:

@@ -15,7 +15,7 @@ from linc.ports.clustering_port import ClusteringPort
 
 def test_missing_binary_raises_clear_error(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: None)
-    with pytest.raises(RuntimeError, match="未找到 mcl"):
+    with pytest.raises(RuntimeError, match="mcl executable not found"):
         MCLClustering()
 
 
@@ -189,7 +189,7 @@ def test_cluster_timeout_expired_raises_clear_runtime_error(monkeypatch, tmp_pat
     clustering = MCLClustering(
         MCLConfig(work_dir=str(tmp_path / "mcl_work"), timeout_seconds=5)
     )
-    with pytest.raises(RuntimeError, match="执行超时"):
+    with pytest.raises(RuntimeError, match="timed out"):
         clustering.cluster(graph, inflation=1.5)
 
 

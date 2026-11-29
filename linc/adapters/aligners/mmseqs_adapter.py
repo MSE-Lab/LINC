@@ -94,9 +94,9 @@ class MMseqsAligner:
         self._config = config or MMseqsConfig()
         if shutil.which("mmseqs") is None:
             raise RuntimeError(
-                "未找到 mmseqs 可执行文件, 请确认已安装 mmseqs2 并添加到 PATH"
-                "(推荐: conda install -c bioconda mmseqs2), 或确认当前终端"
-                "已激活正确的 conda 环境。"
+                "mmseqs executable not found: make sure mmseqs2 is installed and on PATH "
+                "(recommended: conda install -c bioconda mmseqs2), or that the right "
+                "conda environment is activated."
             )
 
     @staticmethod
@@ -150,7 +150,7 @@ class MMseqsAligner:
                 # mmseqs 要求 --threads >= 1, 0 表示"不显式指定",
                 # 让 mmseqs 使用其自身默认的全部核心数。
                 cmd += ["--threads", str(self._config.threads)]
-            logger.debug("调用 mmseqs: %s", " ".join(cmd))
+            logger.debug("Running mmseqs: %s", " ".join(cmd))
             try:
                 subprocess.run(
                     cmd, check=True, capture_output=True, text=True,
@@ -158,14 +158,14 @@ class MMseqsAligner:
                 )
             except subprocess.CalledProcessError as exc:
                 raise RuntimeError(
-                    f"mmseqs easy-search 执行失败(returncode={exc.returncode}): "
+                    f"mmseqs easy-search failed (returncode={exc.returncode}): "
                     f"{exc.stderr}"
                 ) from exc
             except subprocess.TimeoutExpired as exc:
                 raise RuntimeError(
-                    f"mmseqs easy-search 执行超时(限制 {self._config.timeout_seconds} 秒), "
-                    "可能是数据规模过大或工具卡死, 可通过 MMseqsConfig.timeout_seconds "
-                    "调大超时限制。"
+                    f"mmseqs easy-search timed out (limit {self._config.timeout_seconds} s); "
+                    "the input may be too large or the tool may be stuck; raise "
+                    "MMseqsConfig.timeout_seconds to extend the limit."
                 ) from exc
 
             return self._parse_result_tsv(result_tsv)
@@ -182,7 +182,7 @@ class MMseqsAligner:
                     continue
                 parts = line.split("\t")
                 if len(parts) != 10:
-                    logger.warning("忽略格式异常的 mmseqs 输出行: %r", line)
+                    logger.warning("Ignoring malformed mmseqs output line: %r", line)
                     continue
                 query_id, subject_id, pident, qcov, tcov, evalue, bits, alnlen, qlen, tlen = parts
                 if query_id == subject_id:
@@ -204,7 +204,7 @@ class MMseqsAligner:
                 except ValueError:
                     # 列数正确但某个字段非数值(如 mmseqs 输出 nan/inf),
                     # 跳过该行而不中断整条流水线(2026-10-02 健壮性修复)。
-                    logger.warning("忽略含非数值字段的 mmseqs 输出行: %r", line)
+                    logger.warning("Ignoring mmseqs output line with non-numeric fields: %r", line)
                     continue
                 results.append(result)
         # mmseqs 输出的行序不保证跨进程/跨运行一致(已通过最小复现实验验证:
@@ -251,8 +251,8 @@ class MMseqsAligner:
             return None
         if not self._config.work_dir:
             raise ValueError(
-                "MMseqsConfig.work_dir 未设置: build_index 需要显式指定持久化索引的"
-                "存放目录(CLI 会自动设为 <输出目录>/linc_work/mmseqs_db)。"
+                "MMseqsConfig.work_dir is not set: build_index needs an explicit directory "
+                "for persistent indexes (the CLI sets it to <output_dir>/linc_work/mmseqs_db)."
             )
         index_id = index_id or uuid.uuid4().hex
         index_dir = os.path.join(self._config.work_dir, index_id)
@@ -266,15 +266,15 @@ class MMseqsAligner:
             ):
                 return db_path
             logger.warning(
-                "index_id=%s 的序列内容与已有索引不一致(或索引目录缺少 genes.fasta), "
-                "已清空旧索引目录并重建: %s",
+                "index_id=%s: sequence content differs from the existing index (or genes.fasta "
+                "is missing); cleared the old index directory and rebuilt: %s",
                 index_id, index_dir,
             )
             shutil.rmtree(index_dir)
             os.makedirs(index_dir, exist_ok=True)
         self._write_fasta(genes, fasta_path)
         cmd = ["mmseqs", "createdb", fasta_path, db_path, "-v", "1"]
-        logger.debug("调用 mmseqs: %s", " ".join(cmd))
+        logger.debug("Running mmseqs: %s", " ".join(cmd))
         try:
             subprocess.run(
                 cmd, check=True, capture_output=True, text=True,
@@ -282,14 +282,14 @@ class MMseqsAligner:
             )
         except subprocess.CalledProcessError as exc:
             raise RuntimeError(
-                f"mmseqs createdb 执行失败(returncode={exc.returncode}): "
+                f"mmseqs createdb failed (returncode={exc.returncode}): "
                 f"{exc.stderr}"
             ) from exc
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(
-                f"mmseqs createdb 执行超时(限制 {self._config.timeout_seconds} 秒), "
-                "可能是数据规模过大或工具卡死, 可通过 MMseqsConfig.timeout_seconds "
-                "调大超时限制。"
+                f"mmseqs createdb timed out (limit {self._config.timeout_seconds} s); "
+                "the input may be too large or the tool may be stuck; raise "
+                "MMseqsConfig.timeout_seconds to extend the limit."
             ) from exc
         return db_path
 
@@ -383,7 +383,7 @@ class MMseqsAligner:
         cmds += [search_cmd, convert_cmd]
 
         for cmd in cmds:
-            logger.debug("调用 mmseqs: %s", " ".join(cmd))
+            logger.debug("Running mmseqs: %s", " ".join(cmd))
             try:
                 subprocess.run(
                     cmd, check=True, capture_output=True, text=True,
@@ -391,14 +391,14 @@ class MMseqsAligner:
                 )
             except subprocess.CalledProcessError as exc:
                 raise RuntimeError(
-                    f"mmseqs 命令执行失败(returncode={exc.returncode}): "
+                    f"mmseqs command failed (returncode={exc.returncode}): "
                     f"{exc.stderr}"
                 ) from exc
             except subprocess.TimeoutExpired as exc:
                 raise RuntimeError(
-                    f"mmseqs 命令执行超时(限制 {self._config.timeout_seconds} 秒), "
-                    "可能是数据规模过大或工具卡死, 可通过 MMseqsConfig.timeout_seconds "
-                    "调大超时限制。"
+                    f"mmseqs command timed out (limit {self._config.timeout_seconds} s); "
+                    "the input may be too large or the tool may be stuck; raise "
+                    "MMseqsConfig.timeout_seconds to extend the limit."
                 ) from exc
 
         return self._parse_result_tsv(result_tsv)

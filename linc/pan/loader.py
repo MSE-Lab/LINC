@@ -74,8 +74,9 @@ def load_state(output_dir: str) -> LoadedState:
     state_dir = state_dir_of(output_dir)
     if not os.path.isdir(state_dir):
         raise ReportInputError(
-            f"未找到 state 目录: {state_dir}; "
-            f"请确认 `{output_dir}` 是 `linc run -o` 的输出目录且已完成一次完整运行。"
+            f"State directory not found: {state_dir}; "
+            f"make sure `{output_dir}` is the output directory of `linc run -o` and that a "
+            f"complete run has finished."
         )
 
     repo = FileRepository(state_dir)
@@ -88,8 +89,9 @@ def load_state(output_dir: str) -> LoadedState:
         missing.append("families.pkl")
     if missing:
         raise ReportInputError(
-            f"state 缺少必需文件: {', '.join(missing)}; "
-            f"请确认 `linc run` 已完整跑完(至少产出 families.pkl 与 genomes.pkl)。"
+            f"State is missing required file(s): {', '.join(missing)}; "
+            f"make sure `linc run` has finished completely (at least families.pkl and "
+            f"genomes.pkl must exist)."
         )
 
     try:
@@ -101,20 +103,21 @@ def load_state(output_dir: str) -> LoadedState:
         config = repo.load_config() or {}
     except SchemaVersionMismatchError as exc:
         raise ReportInputError(
-            f"state schema 版本不兼容: {exc}; 请用当前代码版本重新完整运行 `linc run` 后再生成报告。"
+            f"Incompatible state schema version: {exc}; rerun a complete `linc run` with the "
+            f"current code version before generating the report."
         ) from exc
     except StateCorruptedError as exc:
-        raise ReportInputError(f"state 文件损坏, 无法生成报告: {exc}") from exc
+        raise ReportInputError(f"State file is corrupted; cannot generate the report: {exc}") from exc
 
     # 可选文件缺失时只告警, 不阻断(下游据此跳过对应统计)。
     if complete_ssn is None:
-        logger.warning("state 缺少 complete_ssn.pkl, SSN 相关统计将被跳过")
+        logger.warning("State is missing complete_ssn.pkl; SSN-related statistics will be skipped")
     if not intra_results:
-        logger.warning("state 缺少 intra_results.pkl, 局部簇/代表统计将被跳过")
+        logger.warning("State is missing intra_results.pkl; local cluster/representative statistics will be skipped")
     if join_result is None:
-        logger.warning("state 缺少 join_result.pkl, 全局簇统计将被跳过")
+        logger.warning("State is missing join_result.pkl; global cluster statistics will be skipped")
     if not config:
-        logger.warning("state 缺少 config.pkl, 参数信息将缺失")
+        logger.warning("State is missing config.pkl; parameter information will be unavailable")
 
     gene_id_to_original: Dict[str, str] = {}
     genome_id_to_name: Dict[str, str] = {}

@@ -104,9 +104,9 @@ class DiamondAligner:
         self._config = config or DiamondConfig()
         if shutil.which("diamond") is None:
             raise RuntimeError(
-                "未找到 diamond 可执行文件, 请确认已安装 diamond 并添加到 PATH"
-                "(推荐: conda install -c bioconda diamond), 或确认当前终端"
-                "已激活正确的 conda 环境。"
+                "diamond executable not found: make sure diamond is installed and on PATH "
+                "(recommended: conda install -c bioconda diamond), or that the right "
+                "conda environment is activated."
             )
 
     @staticmethod
@@ -142,7 +142,7 @@ class DiamondAligner:
             search_cmd = self._build_search_cmd(query_fasta, db_path, result_tsv)
 
             for cmd in (makedb_cmd, search_cmd):
-                logger.debug("调用 diamond: %s", " ".join(cmd))
+                logger.debug("Running diamond: %s", " ".join(cmd))
                 try:
                     subprocess.run(
                         cmd, check=True, capture_output=True, text=True,
@@ -150,14 +150,14 @@ class DiamondAligner:
                     )
                 except subprocess.CalledProcessError as exc:
                     raise RuntimeError(
-                        f"diamond 命令执行失败(returncode={exc.returncode}): "
+                        f"diamond command failed (returncode={exc.returncode}): "
                         f"{exc.stderr}"
                     ) from exc
                 except subprocess.TimeoutExpired as exc:
                     raise RuntimeError(
-                        f"diamond 命令执行超时(限制 {self._config.timeout_seconds} 秒), "
-                        "可能是数据规模过大或工具卡死, 可通过 DiamondConfig.timeout_seconds "
-                        "调大超时限制。"
+                        f"diamond command timed out (limit {self._config.timeout_seconds} s); "
+                        "the input may be too large or the tool may be stuck; raise "
+                        "DiamondConfig.timeout_seconds to extend the limit."
                     ) from exc
 
             return self._parse_result_tsv(result_tsv)
@@ -192,7 +192,7 @@ class DiamondAligner:
                     continue
                 parts = line.split("\t")
                 if len(parts) != 10:
-                    logger.warning("忽略格式异常的 diamond 输出行: %r", line)
+                    logger.warning("Ignoring malformed diamond output line: %r", line)
                     continue
                 query_id, subject_id, pident, qcov, tcov, evalue, bits, alnlen, qlen, slen = parts
                 if query_id == subject_id:
@@ -214,7 +214,7 @@ class DiamondAligner:
                 except ValueError:
                     # 列数正确但某个字段非数值(如 diamond 输出 nan/inf),
                     # 跳过该行而不中断整条流水线(2026-10-02 健壮性修复)。
-                    logger.warning("忽略含非数值字段的 diamond 输出行: %r", line)
+                    logger.warning("Ignoring diamond output line with non-numeric fields: %r", line)
                     continue
                 results.append(result)
         # diamond 与 mmseqs 类似, 不保证跨进程/跨运行的输出行序一致, 而上层代码
@@ -260,8 +260,8 @@ class DiamondAligner:
             return None
         if not self._config.work_dir:
             raise ValueError(
-                "DiamondConfig.work_dir 未设置: build_index 需要显式指定持久化索引的"
-                "存放目录(CLI 会自动设为 <输出目录>/linc_work/diamond_db)。"
+                "DiamondConfig.work_dir is not set: build_index needs an explicit directory "
+                "for persistent indexes (the CLI sets it to <output_dir>/linc_work/diamond_db)."
             )
         index_id = index_id or uuid.uuid4().hex
         index_dir = os.path.join(self._config.work_dir, index_id)
@@ -275,15 +275,15 @@ class DiamondAligner:
             ):
                 return db_path
             logger.warning(
-                "index_id=%s 的序列内容与已有索引不一致(或索引目录缺少 genes.fasta), "
-                "已清空旧索引目录并重建: %s",
+                "index_id=%s: sequence content differs from the existing index (or genes.fasta "
+                "is missing); cleared the old index directory and rebuilt: %s",
                 index_id, index_dir,
             )
             shutil.rmtree(index_dir)
             os.makedirs(index_dir, exist_ok=True)
         self._write_fasta(genes, fasta_path)
         cmd = ["diamond", "makedb", "--in", fasta_path, "-d", db_path]
-        logger.debug("调用 diamond: %s", " ".join(cmd))
+        logger.debug("Running diamond: %s", " ".join(cmd))
         try:
             subprocess.run(
                 cmd, check=True, capture_output=True, text=True,
@@ -291,14 +291,14 @@ class DiamondAligner:
             )
         except subprocess.CalledProcessError as exc:
             raise RuntimeError(
-                f"diamond makedb 执行失败(returncode={exc.returncode}): "
+                f"diamond makedb failed (returncode={exc.returncode}): "
                 f"{exc.stderr}"
             ) from exc
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(
-                f"diamond makedb 执行超时(限制 {self._config.timeout_seconds} 秒), "
-                "可能是数据规模过大或工具卡死, 可通过 DiamondConfig.timeout_seconds "
-                "调大超时限制。"
+                f"diamond makedb timed out (limit {self._config.timeout_seconds} s); "
+                "the input may be too large or the tool may be stuck; raise "
+                "DiamondConfig.timeout_seconds to extend the limit."
             ) from exc
         return db_path
 
@@ -369,7 +369,7 @@ class DiamondAligner:
             self._write_fasta(query, query_fasta)
 
         search_cmd = self._build_search_cmd(query_fasta, index, result_tsv)
-        logger.debug("调用 diamond: %s", " ".join(search_cmd))
+        logger.debug("Running diamond: %s", " ".join(search_cmd))
         try:
             subprocess.run(
                 search_cmd, check=True, capture_output=True, text=True,
@@ -377,14 +377,14 @@ class DiamondAligner:
             )
         except subprocess.CalledProcessError as exc:
             raise RuntimeError(
-                f"diamond 命令执行失败(returncode={exc.returncode}): "
+                f"diamond command failed (returncode={exc.returncode}): "
                 f"{exc.stderr}"
             ) from exc
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(
-                f"diamond 命令执行超时(限制 {self._config.timeout_seconds} 秒), "
-                "可能是数据规模过大或工具卡死, 可通过 DiamondConfig.timeout_seconds "
-                "调大超时限制。"
+                f"diamond command timed out (limit {self._config.timeout_seconds} s); "
+                "the input may be too large or the tool may be stuck; raise "
+                "DiamondConfig.timeout_seconds to extend the limit."
             ) from exc
 
         return self._parse_result_tsv(result_tsv)

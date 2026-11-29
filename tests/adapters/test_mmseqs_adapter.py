@@ -24,7 +24,7 @@ def _gene(gene_id: str, length: int) -> Gene:
 
 def test_missing_binary_raises_clear_error(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: None)
-    with pytest.raises(RuntimeError, match="未找到 mmseqs"):
+    with pytest.raises(RuntimeError, match="mmseqs executable not found"):
         MMseqsAligner()
 
 
@@ -153,7 +153,7 @@ def test_subprocess_failure_raises_runtime_error(monkeypatch):
     monkeypatch.setattr(subprocess, "run", _fake_run_fail)
 
     aligner = MMseqsAligner()
-    with pytest.raises(RuntimeError, match="mmseqs easy-search 执行失败"):
+    with pytest.raises(RuntimeError, match="mmseqs easy-search failed"):
         aligner.align_all_vs_all([_gene("g1|1", 100), _gene("g1|2", 100)])
 
 
@@ -332,7 +332,7 @@ def test_build_index_rebuilds_when_sequence_content_differs(monkeypatch, tmp_pat
     with open(os.path.join(index_dir, "genes.fasta"), encoding="utf-8") as fh:
         assert fh.read() == ">G00001|1\n" + "M" * 50 + "\n"
     assert not os.path.exists(stale_search)
-    assert "G00001" in caplog.text and "已清空旧索引目录并重建" in caplog.text
+    assert "G00001" in caplog.text and "cleared the old index directory and rebuilt" in caplog.text
 
 
 def test_build_index_rebuilds_when_genes_fasta_missing(monkeypatch, tmp_path):
@@ -642,7 +642,7 @@ def test_easy_search_timeout_expired_raises_clear_runtime_error(monkeypatch, tmp
     aligner = MMseqsAligner(
         MMseqsConfig(work_dir=_tmp_work_dir(tmp_path), timeout_seconds=5)
     )
-    with pytest.raises(RuntimeError, match="执行超时"):
+    with pytest.raises(RuntimeError, match="timed out"):
         aligner.align_all_vs_all([_gene("g1", 10), _gene("g2", 10)])
 
 

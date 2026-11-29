@@ -143,7 +143,7 @@ def test_duplicate_with_existing_genome_raises_on_append(tmp_path):
     with pytest.raises(DuplicateSequenceIdError) as exc_info:
         GenomeLoadStage().run([str(new_path)], existing_genomes=historical)
 
-    assert exc_info.value.duplicates == {"gene1": ["genome01[历史]", "genome02"]}
+    assert exc_info.value.duplicates == {"gene1": ["genome01[history]", "genome02"]}
 
 
 def test_empty_header_raises(tmp_path):
@@ -154,7 +154,7 @@ def test_empty_header_raises(tmp_path):
         GenomeLoadStage().run([str(file_path)])
 
     assert exc_info.value.duplicates == {}
-    assert exc_info.value.empty_headers == ["empty_header: 第 1 条记录"]
+    assert exc_info.value.empty_headers == ["empty_header: record #1"]
 
 
 def test_duplicate_error_message_truncates_long_lists(tmp_path):
@@ -168,7 +168,7 @@ def test_duplicate_error_message_truncates_long_lists(tmp_path):
         GenomeLoadStage().run([str(file_path)])
 
     assert len(exc_info.value.duplicates) == 15
-    assert "另有 5 个重复 ID 未列出" in str(exc_info.value)
+    assert "5 more duplicate ID(s) not shown" in str(exc_info.value)
 
 
 def test_gene_length_and_sequence_match_fasta_body(tmp_path):
@@ -463,7 +463,7 @@ def test_normalization_logs_summary_warning(tmp_path, caplog):
     with caplog.at_level("WARNING"):
         GenomeLoadStage().run([str(file_path)])
 
-    assert any("序列已自动规范化" in r.getMessage() for r in caplog.records)
+    assert any("Sequences normalized automatically" in r.getMessage() for r in caplog.records)
 
 
 def test_clean_input_does_not_log_normalization_warning(tmp_path, caplog):
@@ -473,7 +473,7 @@ def test_clean_input_does_not_log_normalization_warning(tmp_path, caplog):
     with caplog.at_level("WARNING"):
         GenomeLoadStage().run([str(file_path)])
 
-    assert not any("序列已自动规范化" in r.getMessage() for r in caplog.records)
+    assert not any("Sequences normalized automatically" in r.getMessage() for r in caplog.records)
 
 
 def test_middle_star_raises_invalid_sequence_error(tmp_path):
@@ -539,7 +539,7 @@ def test_invalid_sequence_error_message_truncates_long_lists(tmp_path):
         GenomeLoadStage().run([str(file_path)])
 
     assert len(exc_info.value.issues) == 15
-    assert "另有 5 条未列出" in str(exc_info.value)
+    assert "5 more not shown" in str(exc_info.value)
 
 
 def test_invalid_sequence_with_empty_header_reports_record_position(tmp_path):
@@ -549,7 +549,7 @@ def test_invalid_sequence_with_empty_header_reports_record_position(tmp_path):
     with pytest.raises(InvalidSequenceError) as exc_info:
         GenomeLoadStage().run([str(file_path)])
 
-    assert exc_info.value.issues == [("nohdr", "第 1 条记录", "1")]
+    assert exc_info.value.issues == [("nohdr", "record #1", "1")]
 
 
 def test_sequence_that_is_only_a_star_is_skipped_as_empty(tmp_path):
@@ -570,7 +570,7 @@ def test_nucleotide_like_genome_only_warns(tmp_path, caplog):
         genome = GenomeLoadStage().run([str(file_path)])["G00001"]
 
     assert genome.status == GenomeStatus.LOADED
-    assert any("疑似核酸序列" in r.getMessage() for r in caplog.records)
+    assert any("Suspected nucleotide sequences" in r.getMessage() for r in caplog.records)
 
 
 def test_protein_genome_does_not_trigger_nucleotide_warning(tmp_path, caplog):
@@ -580,7 +580,7 @@ def test_protein_genome_does_not_trigger_nucleotide_warning(tmp_path, caplog):
     with caplog.at_level("WARNING"):
         GenomeLoadStage().run([str(file_path)])
 
-    assert not any("疑似核酸序列" in r.getMessage() for r in caplog.records)
+    assert not any("Suspected nucleotide sequences" in r.getMessage() for r in caplog.records)
 
 
 def test_non_utf8_file_marks_failed_and_others_load(tmp_path):
