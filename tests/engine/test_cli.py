@@ -1018,6 +1018,26 @@ def test_run_append_invalid_sequence_exits_with_error_and_keeps_history(tmp_path
     assert load_summary["total_genomes"] == 1
 
 
+# ---- 第一阶段校验失败不留状态(第二轮审查第1条, 2026-11-29 与用户确认) ----
+
+def test_run_after_stage1_validation_failure_can_rerun_after_fixing_input(tmp_path):
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    fasta = input_dir / "genome01.faa"
+    _write_fasta(str(fasta), [("gene1", "MKV"), ("gene1", "MKL")])
+    output_dir = tmp_path / "out"
+
+    failed = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+    assert failed.exit_code == 1
+
+    # 修好输入后, 同一个 -o 不带任何标志直接重跑, 不应被"已有历史状态"拦截。
+    _write_fasta(str(fasta), [("gene1", "MKV"), ("gene2", "MKL")])
+    rerun = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert rerun.exit_code == 0
+    assert (output_dir / "Orthogroups.txt").exists()
+
+
 # ---- 已有历史状态时拒绝无标志重跑(2026-11-26 与用户确认, --force 语义不变) ----
 
 def _first_run(tmp_path):

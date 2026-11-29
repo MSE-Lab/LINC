@@ -780,3 +780,45 @@ def test_append_keeps_historical_touching_map_entries(tmp_path):
         assert saved[genome_id] == cluster_ids
     # 新追加的基因组自己的接触记录也在。
     assert set(saved) - set(historical_touching)
+
+
+def test_run_stage1_failure_leaves_no_state_and_rerun_succeeds(tmp_path):
+    # 第二轮审查第1条(2026-11-29 与用户确认): 第一阶段校验失败时不应留下
+    # input_signature/genomes 等状态, 修好输入后同一仓库可直接重跑。
+    from linc.engine.genome_load_stage import DuplicateSequenceIdError
+
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    file_path = input_dir / "g1.faa"
+    _write_fasta(str(file_path), [("dup", "MKV"), ("dup", "MKL")])
+
+    repo = FileRepository(str(tmp_path / "state"))
+    with pytest.raises(DuplicateSequenceIdError):
+        _make_pipeline(repo).run([str(file_path)])
+
+    assert repo.load_input_signature() is None
+    assert not repo.has_genomes()
+    assert not repo.has_intra_results()
+    assert not repo.has_join_result()
+    assert not repo.has_complete_ssn()
+    assert not repo.has_families()
+
+    _write_fasta(str(file_path), [("a", "MKV"), ("b", "MKL")])
+    result = _make_pipeline(repo).run([str(file_path)])
+
+    assert len(result.families) >= 1
+    assert repo.load_input_signature() is not None
+    assert repo.has_genomes()
+
+
+def test_run_persists_input_signature_and_genomes_together(tmp_path):
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    file_path = input_dir / "g1.faa"
+    _write_fasta(str(file_path), [("x", "MKV")])
+
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_path)])
+
+    assert repo.load_input_signature() is not None
+    assert repo.has_genomes()

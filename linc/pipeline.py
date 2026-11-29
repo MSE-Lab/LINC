@@ -412,12 +412,15 @@ class Pipeline:
 
     def run(self, genome_files: List[str]) -> PipelineResult:
         """首次完整运行(无历史状态), 依次跑完 5 个 Stage 并逐一持久化。"""
-        self._repository.save_input_signature(
-            build_input_signature(genome_files)
-        )
+        # 签名在加载前计算(取加载前的文件大小/mtime), 但要等第一阶段成功后才落盘:
+        # 序列校验失败时不留下任何状态, 用户修好输入可直接重跑。
+        input_signature = build_input_signature(genome_files)
 
         genomes = GenomeLoadStage().run(genome_files)
-        self._repository.save_genomes(genomes)
+        # 签名与 genomes 同批原子提交, 避免只落其一导致 --resume 状态不自洽。
+        self._repository.commit_state_batch(
+            {"input_signature": input_signature, "genomes": genomes}
+        )
 
         loaded_genomes = self._loaded_only(genomes)
 
