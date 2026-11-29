@@ -96,10 +96,9 @@ class PipelineConfig:
     # 新增(接触判据/纳入判据解耦设计方案): 接触判据的 evalue阈值。None = 最宽松(所有 search 返回的 hit 都算接触, 即 evalue <= 搜索阈值);
     # 设为更小值(如 1e-10)可收紧"接触"、减少 full 补边的搜索量(性能旋钮)。语义参数, 影响结果, 纳入一致性校验(不加进 non_semantic_fields)。
     touch_evalue: Optional[float] = None
-    # 新增(折叠式家族聚类设计方案): full_graph=现有行为(全 SSN 上 MCL); collapsed=
-    # 高相似(>=cutoff_ii)成员折叠到代表上, 仅在代表图上 MCL 后再展开。
-    # 语义参数, 纳入一致性校验。
-    family_mode: str = "full_graph"
+    # 折叠式家族聚类: collapsed(默认)=高相似(>=cutoff_ii)成员折叠到代表上, 仅在代表图上 MCL 后再展开;
+    # full_graph=全 SSN 上 MCL。语义参数, 纳入一致性校验。
+    family_mode: str = "collapsed"
 
 
 @dataclass

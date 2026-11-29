@@ -535,11 +535,11 @@ def run(
              "cross-genome pairs require new alignments and can be slow for large clusters).",
     ),
     family_mode: str = typer.Option(
-        "full_graph", "--family-mode",
-        help="Family clustering mode: full_graph (default, MCL on the full SSN) or collapsed "
-             "(members with identity >= cutoff-ii attached to a representative are folded away, "
-             "MCL runs on the representative graph only, then members are expanded back into "
-             "their anchor's family; much smaller MCL input on large redundant datasets).",
+        "collapsed", "--family-mode",
+        help="Family clustering mode: collapsed (default, members with identity >= cutoff-ii "
+             "attached to a representative are folded away, MCL runs on the representative "
+             "graph only, then members are expanded back into their anchor's family; much "
+             "smaller MCL input on large redundant datasets) or full_graph (MCL on the full SSN).",
     ),
     touch_evalue: Optional[float] = typer.Option(
         None, "--touch-evalue",

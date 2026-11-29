@@ -1259,3 +1259,43 @@ def test_real_build_clustering_applies_tool_timeout_to_config(tmp_path, monkeypa
     assert custom._config.timeout_seconds == 7200
     assert unlimited._config.timeout_seconds is None
     assert default._config.timeout_seconds == 3600
+
+
+# ---- --family-mode ----
+
+def _capture_family_mode(monkeypatch):
+    captured = {}
+    real_config_cls = cli_module.PipelineConfig
+
+    def _capturing_config(*args, **kwargs):
+        config = real_config_cls(*args, **kwargs)
+        captured["family_mode"] = config.family_mode
+        return config
+
+    monkeypatch.setattr(cli_module, "_build_aligner", lambda *a, **k: MockAligner())
+    monkeypatch.setattr(cli_module, "_build_clustering", lambda *a, **k: UnionFindClustering())
+    monkeypatch.setattr(cli_module, "PipelineConfig", _capturing_config)
+    return captured
+
+
+def test_run_family_mode_defaults_to_collapsed(tmp_path, monkeypatch):
+    input_dir, output_dir = _make_timeout_input(tmp_path)
+    captured = _capture_family_mode(monkeypatch)
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0, result.stdout
+    assert captured["family_mode"] == "collapsed"
+
+
+def test_run_family_mode_full_graph_can_be_selected(tmp_path, monkeypatch):
+    input_dir, output_dir = _make_timeout_input(tmp_path)
+    captured = _capture_family_mode(monkeypatch)
+
+    result = runner.invoke(
+        app,
+        ["run", "-i", str(input_dir), "-o", str(output_dir), "--family-mode", "full_graph"],
+    )
+
+    assert result.exit_code == 0, result.stdout
+    assert captured["family_mode"] == "full_graph"

@@ -406,13 +406,13 @@ def test_resume_skips_config_check_with_warning_when_no_historical_config(tmp_pa
 
 def _strip_new_fields_from_saved_config(repo) -> None:
     config = repo.load_config()
-    for key in ("family_mode", "search_evalue", "touch_evalue"):
+    for key in ("search_evalue", "touch_evalue"):
         config.pop(key, None)
     repo.save_config(config)
 
 
 def test_resume_treats_missing_evalue_fields_in_old_config_as_defaults(tmp_path):
-    """旧 config 缺 family_mode/search_evalue/touch_evalue 时, 本次使用默认值
+    """旧 config 缺 search_evalue/touch_evalue 时, 本次使用默认值
     不应被误报为参数不一致。"""
     input_dir = tmp_path / "genomes"
     input_dir.mkdir()

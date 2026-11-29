@@ -176,6 +176,7 @@ linc pan -g output/Orthogroups.txt -m output/gene_genome.tsv -o output/pan_genom
 | `--cov-mode` | `0` | Coverage mode for the inclusion criterion: `0` (bidirectional, min of query/subject), `1` (target), `2` (query). Edge coverage, MCL edge weights, high-confidence decisions and collapse filtering always use `min(query, subject)` coverage; with modes 1/2 these are stricter than the inclusion criterion |
 | `--max-per-cluster` | `5` | Maximum number of representatives allowed per local cluster |
 | `--edge-completion-mode` | `representative_member` | SSN edge mode: `none`, `representative_member`, or `full` |
+| `--family-mode` | `collapsed` | Family clustering mode: `collapsed` (members with identity >= `--cutoff-ii` attached to a representative are folded away, MCL runs on the representative graph only, then members rejoin their anchor's family) or `full_graph` (MCL on the full SSN) |
 | `--inflation` | `1.5` | MCL inflation parameter (-I) for family refinement |
 | `--mcl-min-component-size` | `5` | Connected components with fewer genes than this value skip MCL and are output directly as one family (`size < N` skipped, `size >= N` refined by MCL); must be >= 1, `2` reproduces the previous behaviour (only singletons skipped). Size is counted in representative genes: with `--family-mode collapsed`, genes collapsed into an anchor are not counted (they join their anchor's family in the output) |
 | `--edge-weight-mode` | `identity_x_coverage` | SSN edge weight mode: `identity`, `coverage`, `identity_x_coverage`, `bitscore` |
