@@ -446,6 +446,18 @@ def test_lowercase_is_uppercased(tmp_path):
     assert gene.sequence == "MKVLAQ"
 
 
+def test_mixed_ascii_lowercase_and_non_ascii_only_flags_non_ascii(tmp_path):
+    # 混合"小写 ASCII + 非 ASCII"序列: 小写 ASCII 应被转大写(不应因未转大写
+    # 被误报非法), 只有真正的非 ASCII 字符被标记非法。
+    file_path = tmp_path / "mixed.faa"
+    _write_fasta(str(file_path), [("g1", "abcß")])
+
+    with pytest.raises(InvalidSequenceError) as exc_info:
+        GenomeLoadStage().run([str(file_path)])
+
+    assert exc_info.value.issues == [("mixed", "g1", "ß")]
+
+
 def test_internal_whitespace_is_removed(tmp_path):
     file_path = tmp_path / "ws.faa"
     file_path.write_text(">g1\nMKV LA\tQ\nST\n", encoding="utf-8")

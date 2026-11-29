@@ -127,16 +127,18 @@ def _normalize_sequence(sequence: str) -> Tuple[str, bool, bool, bool]:
 
     返回 (规范化序列, 是否去过空白, 是否转过大写, 是否去过末尾*)。
 
-    非 ASCII 序列不做大写转换(避免如 'ß'.upper() == 'SS' 把非法字符变合法),
-    交给后续字母表校验拦截。
+    大写只作用于 ASCII 字符: 全 ASCII 时整体 upper(); 含非 ASCII 字符时逐字符
+    只大写 ASCII 字符、非 ASCII 原样保留(避免如 'ß'.upper() == 'SS' 把非法字符
+    变合法), 交给后续字母表校验拦截。
     """
     compact = "".join(sequence.split())
     stripped_ws = len(compact) != len(sequence)
-    uppercased = False
     if compact.isascii():
         upper = compact.upper()
-        uppercased = upper != compact
-        compact = upper
+    else:
+        upper = "".join(ch.upper() if ch.isascii() else ch for ch in compact)
+    uppercased = upper != compact
+    compact = upper
     stripped_star = False
     if compact.endswith("*"):
         compact = compact[:-1]
