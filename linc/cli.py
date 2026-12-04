@@ -46,6 +46,13 @@ from .adapters.storage.file_repo import FileRepository, StateCorruptedError
 from .ports.aligner_port import AlignerPort
 from .ports.clustering_port import ClusteringPort
 from .pipeline import ConfigMismatchError, IndexMissingError, Pipeline, PipelineConfig
+from .utils.genome_perf_stats import (
+    FILE_NAME as GENOME_PERF_STATS_FILENAME,
+    build_genome_perf_rows,
+    merge_rows as merge_genome_perf_rows,
+    read_genome_perf_stats,
+    write_genome_perf_stats,
+)
 from .utils.genome_report import GENOME_REPORT_FILENAME, build_genome_report, write_genome_report
 from .utils.lock import PipelineLockedError, acquire_pipeline_lock
 from .utils.manifest import (
@@ -479,6 +486,26 @@ def _write_genome_report(result, output_dir: str) -> Optional[str]:
         return None
 
 
+def _write_genome_perf_stats(result, output_dir: str, mode: str) -> Optional[str]:
+    """写出/更新 `<output_dir>/genome_perf_stats.tsv`(逐基因组的耗时与比对统计), 返回文件路径。
+
+    统计不持久化到 state, 这个文件本身就是累积记录: 全新 `run`(mode == "run")丢弃旧文件; `resume`/`append` 读取旧文件并与本次行合并
+    (只更新本次实际重跑的阶段/基因组的列, 其余保留旧值)。任何失败都只打 warning 并返回 None, 不让已经成功的运行失败。
+    """
+    try:
+        path = os.path.join(output_dir, GENOME_PERF_STATS_FILENAME)
+        new_rows = build_genome_perf_rows(
+            result.genomes, result.genome_stats, result.join_result.processing_order
+        )
+        old_rows = {} if mode == "run" else read_genome_perf_stats(path)
+        return write_genome_perf_stats(path, merge_genome_perf_rows(old_rows, new_rows))
+    except Exception as exc:
+        logger.warning(
+            "Could not write the per-genome performance stats (%s); the run itself is unaffected", exc
+        )
+        return None
+
+
 def _write_outputs_and_print_summary(
     result,
     *,
@@ -488,6 +515,7 @@ def _write_outputs_and_print_summary(
     mcl_min_component_size: int,
     edge_completion_mode: str,
     manifest_callback: Optional[Callable[[dict], Optional[str]]] = None,
+    run_mode: str = "run",
 ) -> None:
     """写出五个 `*_summary.json`、`Orthogroups.txt`、`gene_genome.tsv`, 再打印末尾汇总块。
 
@@ -496,6 +524,8 @@ def _write_outputs_and_print_summary(
 
     `manifest_callback` 非空时, 在全部输出写完后以五个 summary 字典(键 load/intra/join/ssn/family)调用,
     返回 manifest 路径(失败返回 None); 该路径会列入末尾 `Outputs:` 行。
+
+    `run_mode`(run/resume/append)决定 `genome_perf_stats.tsv` 是重新开始还是与旧文件合并。
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -524,6 +554,7 @@ def _write_outputs_and_print_summary(
     _write_gene_genome_tsv(result.genomes, gene_genome_path)
 
     genome_report_path = _write_genome_report(result, output_dir)
+    genome_perf_stats_path = _write_genome_perf_stats(result, output_dir, run_mode)
 
     manifest_path: Optional[str] = None
     if manifest_callback is not None:
@@ -561,6 +592,8 @@ def _write_outputs_and_print_summary(
     outputs = [orthogroups_path, gene_genome_path]
     if genome_report_path is not None:
         outputs.append(genome_report_path)
+    if genome_perf_stats_path is not None:
+        outputs.append(genome_perf_stats_path)
     outputs.append(os.path.join(output_dir, "*_summary.json"))
     if manifest_path is not None:
         outputs.append(manifest_path)
@@ -919,6 +952,7 @@ def run(
             edge_weight_mode=edge_weight_mode,
             mcl_min_component_size=mcl_min_component_size,
             edge_completion_mode=edge_completion_mode,
+            run_mode=run_mode,
             manifest_callback=lambda summaries: _write_run_manifest(
                 output_dir=output_dir,
                 mode=run_mode,

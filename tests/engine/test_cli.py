@@ -1555,3 +1555,129 @@ def test_genome_report_write_failure_only_warns_and_does_not_fail_the_run(tmp_pa
     assert not (output_dir / "genome_report.tsv").exists()
     outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
     assert "genome_report.tsv" not in outputs_line
+
+
+
+# ---------------------------------------------------------------- genome_perf_stats.tsv(逐基因组的耗时与比对统计)
+
+
+def _read_genome_perf_stats(output_dir) -> list:
+    lines = (output_dir / "genome_perf_stats.tsv").read_text(encoding="utf-8").splitlines()
+    header = lines[0].split("\t")
+    return [dict(zip(header, line.split("\t"))) for line in lines[1:]]
+
+
+def test_run_writes_genome_perf_stats_and_lists_it_in_outputs_line(tmp_path):
+    from linc.utils.genome_perf_stats import COLUMNS
+
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    header = (output_dir / "genome_perf_stats.tsv").read_text(encoding="utf-8").splitlines()[0]
+    assert header.split("\t") == list(COLUMNS)
+    rows = _read_genome_perf_stats(output_dir)
+    assert len(rows) == 1
+    assert rows[0]["genome_id"] == "G00001"
+    assert rows[0]["genome_name"] == "genome01"
+    assert rows[0]["intra_n_genes"] == "2"
+    assert rows[0]["join_rank"] == "1"
+    assert rows[0]["join_n_new_clusters"] != ""
+    assert float(rows[0]["intra_seconds"]) >= 0.0
+    assert float(rows[0]["join_seconds"]) >= 0.0
+    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
+    assert "genome_perf_stats.tsv" in outputs_line
+    assert not (output_dir / "genome_perf_stats.tsv.tmp").exists()
+
+
+def test_append_keeps_historical_perf_rows_and_adds_new_genome(tmp_path):
+    input_dir = _make_manifest_inputs(tmp_path)
+    append_dir = tmp_path / "batch2"
+    append_dir.mkdir()
+    _write_fasta(str(append_dir / "genome02.faa"), [("h1", "MKV")])
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+    before = _read_genome_perf_stats(output_dir)
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-a", str(append_dir), "-o", str(output_dir)]
+    )
+
+    assert result.exit_code == 0
+    rows = _read_genome_perf_stats(output_dir)
+    assert [row["genome_name"] for row in rows] == ["genome01", "genome02"]
+    # 历史基因组本次没有重跑, 整行(含耗时)原样保留。
+    assert rows[0] == before[0]
+    assert rows[1]["intra_n_genes"] == "1"
+    assert {row["join_rank"] for row in rows} == {"1", "2"}
+
+
+def test_resume_keeps_reused_stage_perf_values(tmp_path):
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+    before = _read_genome_perf_stats(output_dir)
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-o", str(output_dir), "--resume"]
+    )
+
+    assert result.exit_code == 0
+    # 全部阶段都被复用, 没有新统计, 旧值全部保留。
+    assert _read_genome_perf_stats(output_dir) == before
+
+
+def test_fresh_run_discards_a_stale_genome_perf_stats_file(tmp_path):
+    from linc.utils.genome_perf_stats import COLUMNS
+
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    stale = ["GSTALE", "stale"] + [""] * (len(COLUMNS) - 2)
+    (output_dir / "genome_perf_stats.tsv").write_text(
+        "\t".join(COLUMNS) + "\n" + "\t".join(stale) + "\n", encoding="utf-8"
+    )
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    assert [row["genome_id"] for row in _read_genome_perf_stats(output_dir)] == ["G00001"]
+
+
+def test_corrupt_genome_perf_stats_does_not_break_resume(tmp_path):
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+    (output_dir / "genome_perf_stats.tsv").write_text("not a tsv at all\n", encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-o", str(output_dir), "--resume"]
+    )
+
+    assert result.exit_code == 0
+    rows = _read_genome_perf_stats(output_dir)
+    assert [row["genome_id"] for row in rows] == ["G00001"]
+    # 旧文件不可读, 只剩本次行: resume 复用了全部阶段, 所以统计列留空, 但基因组名和 join_rank 仍在。
+    assert rows[0]["genome_name"] == "genome01"
+    assert rows[0]["join_rank"] == "1"
+    assert rows[0]["intra_n_genes"] == ""
+
+
+def test_genome_perf_stats_write_failure_only_warns_and_does_not_fail_the_run(tmp_path, monkeypatch):
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    def _boom(path, rows):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli_module, "write_genome_perf_stats", _boom)
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    assert (output_dir / "Orthogroups.txt").exists()
+    assert not (output_dir / "genome_perf_stats.tsv").exists()
+    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
+    assert "genome_perf_stats.tsv" not in outputs_line

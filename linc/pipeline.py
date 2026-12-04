@@ -114,6 +114,10 @@ class PipelineResult:
     families: List[OrthologFamily] = field(default_factory=list)
     # 各阶段墙钟耗时(秒), 键为 load/intra/join/ssn/family。resume 时被复用而未重跑的阶段记 None。只用于运行元数据, 不持久化。
     stage_seconds: Dict[str, Optional[float]] = field(default_factory=dict)
+    # 逐基因组的耗时与比对统计: {"intra": {genome_id: {...}}, "join": {genome_id: {...}}}。只含本次实际重跑的阶段和基因组
+    # (resume 复用的阶段对应子字典为空, append 只含新处理的基因组, --force 重算历史基因组时它们也计入)。不持久化,
+    # 由 CLI 合并进 `genome_perf_stats.tsv`。
+    genome_stats: Dict[str, Dict[str, Dict[str, object]]] = field(default_factory=dict)
 
 
 STAGE_NAMES = ("load", "intra", "join", "ssn", "family")
@@ -146,6 +150,16 @@ class Pipeline:
         self._clustering_for_mcl = clustering_for_mcl
         self._repository = repository
         self._config = config
+        # 本次 run/resume/append 收集到的逐基因组统计(每次调用开头清空)。
+        self._intra_stats: Dict[str, Dict[str, object]] = {}
+        self._join_stats: Dict[str, Dict[str, object]] = {}
+
+    def _reset_genome_stats(self) -> None:
+        self._intra_stats = {}
+        self._join_stats = {}
+
+    def _genome_stats_snapshot(self) -> Dict[str, Dict[str, Dict[str, object]]]:
+        return {"intra": dict(self._intra_stats), "join": dict(self._join_stats)}
 
     def _check_genome_indexes(
         self,
@@ -290,6 +304,7 @@ class Pipeline:
                 "Intra [%d/%d] %s: %d genes -> %d representatives",
                 idx, total, genome_id, result.n_genes, result.n_representatives,
             )
+        self._intra_stats.update(intra_stage.genome_stats)
         return results
 
     def _run_join(
@@ -318,7 +333,7 @@ class Pipeline:
             dump_raw_hits=config.dump_raw_hits,
             touch_evalue=config.touch_evalue,
         )
-        return join_stage.run(
+        result = join_stage.run(
             loaded_genomes,
             intra_results,
             initial_global_lib=initial_global_lib,
@@ -326,6 +341,8 @@ class Pipeline:
             initial_cluster_counter=initial_cluster_counter,
             initial_touching_map=initial_touching_map,
         )
+        self._join_stats.update(join_stage.genome_stats)
+        return result
 
     def _run_ssn(
         self,
@@ -408,6 +425,7 @@ class Pipeline:
         # 签名在加载前计算(取加载前的文件大小/mtime), 但要等第一阶段成功后才落盘:
         # 序列校验失败时不留下任何状态, 用户修好输入可直接重跑。
         input_signature = build_input_signature(genome_files)
+        self._reset_genome_stats()
         stage_seconds: Dict[str, Optional[float]] = {}
 
         with _timed(stage_seconds, "load"):
@@ -453,6 +471,7 @@ class Pipeline:
             complete_ssn=complete_ssn,
             families=families,
             stage_seconds=stage_seconds,
+            genome_stats=self._genome_stats_snapshot(),
         )
 
     def resume(self, genome_files: List[str], force: bool = False) -> PipelineResult:
@@ -470,6 +489,7 @@ class Pipeline:
         forced_override = self._check_config_consistency(force=force, action="resume")
         # 被复用而未重跑的阶段保持 None。
         stage_seconds: Dict[str, Optional[float]] = {name: None for name in STAGE_NAMES}
+        self._reset_genome_stats()
 
         if repo.has_genomes():
             genomes = repo.load_genomes()
@@ -538,6 +558,7 @@ class Pipeline:
             complete_ssn=complete_ssn,
             families=families,
             stage_seconds=stage_seconds,
+            genome_stats=self._genome_stats_snapshot(),
         )
 
     def append(self, new_genome_files: List[str], force: bool = False) -> PipelineResult:
@@ -560,6 +581,7 @@ class Pipeline:
         forced_override = self._check_config_consistency(force=force, action="append")
 
         stage_seconds: Dict[str, Optional[float]] = {}
+        self._reset_genome_stats()
         historical_genomes = repo.load_genomes()
         historical_intra = repo.load_intra_results()
         historical_join = repo.load_join_result()
@@ -661,4 +683,5 @@ class Pipeline:
             complete_ssn=complete_ssn,
             families=families,
             stage_seconds=stage_seconds,
+            genome_stats=self._genome_stats_snapshot(),
         )

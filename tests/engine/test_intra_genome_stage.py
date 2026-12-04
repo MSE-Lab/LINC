@@ -583,3 +583,74 @@ def test_large_sparse_cluster_selects_representative_without_pairwise_enumeratio
     # 链内多数成对没有 hit => 非均质 => 多代表, 且不超过上限。
     assert 2 <= len(cluster.representative_ids) <= 5
     assert len(set(cluster.representative_ids)) == len(cluster.representative_ids)
+
+
+
+# ---------------------------------------------------------------- 逐基因组统计(genome_stats)
+
+
+def test_genome_stats_for_homogeneous_cluster_counts_hits_and_outputs():
+    genes = [_make_gene("g1", i) for i in range(1, 4)]
+    aligner = MockAligner()
+    for i in range(len(genes)):
+        for j in range(i + 1, len(genes)):
+            aligner.set_result(genes[i].gene_id, genes[j].gene_id, _result(genes[i], genes[j], 0.9))
+    genome = Genome(genome_id="g1", file_path="g1.faa", genes=genes)
+
+    stage = _stage(aligner, cutoff_i=0.5, cutoff_ii=0.8)
+    result = stage.run(genome)
+
+    stats = stage.genome_stats["g1"]
+    assert stats["n_genes"] == 3
+    assert stats["n_local_clusters"] == result.n_clusters
+    assert stats["n_representatives"] == result.n_representatives
+    assert stats["n_hits"] >= 3
+    # 所有 hit 的 identity 都是 0.9, 覆盖度阈值为 0, 因此全部通过纳入判据。
+    assert stats["n_hits_pass"] == stats["n_hits"]
+    assert isinstance(stats["seconds"], float)
+    assert stats["seconds"] >= 0.0
+
+
+def test_genome_stats_counts_hits_that_fail_inclusion_cutoff():
+    g1, g2 = _make_gene("g1", 1), _make_gene("g1", 2)
+    aligner = MockAligner()
+    aligner.set_result(g1.gene_id, g2.gene_id, _result(g1, g2, 0.1))
+    genome = Genome(genome_id="g1", file_path="g1.faa", genes=[g1, g2])
+
+    stage = _stage(aligner, cutoff_i=0.5)
+    stage.run(genome)
+
+    stats = stage.genome_stats["g1"]
+    assert stats["n_hits"] >= 1
+    assert stats["n_hits_pass"] == 0
+    assert stats["n_local_clusters"] == 2
+
+
+def test_genome_stats_for_empty_genome_are_all_zero():
+    genome = Genome(genome_id="g0", file_path="g0.faa", genes=[])
+
+    stage = _stage(MockAligner())
+    stage.run(genome)
+
+    stats = stage.genome_stats["g0"]
+    assert stats["n_genes"] == 0
+    assert stats["n_hits"] == 0
+    assert stats["n_hits_pass"] == 0
+    assert stats["n_local_clusters"] == 0
+    assert stats["n_representatives"] == 0
+    assert stats["seconds"] >= 0.0
+
+
+def test_genome_stats_accumulate_per_genome_id_and_overwrite_on_rerun():
+    g1 = _make_gene("g1", 1)
+    other = _make_gene("g2", 1)
+    stage = _stage(MockAligner())
+
+    stage.run(Genome(genome_id="g1", file_path="g1.faa", genes=[g1]))
+    stage.run(Genome(genome_id="g2", file_path="g2.faa", genes=[other]))
+    assert set(stage.genome_stats) == {"g1", "g2"}
+
+    stage.run(Genome(genome_id="g1", file_path="g1.faa", genes=[]))
+    assert set(stage.genome_stats) == {"g1", "g2"}
+    assert stage.genome_stats["g1"]["n_genes"] == 0
+    assert stage.genome_stats["g2"]["n_genes"] == 1

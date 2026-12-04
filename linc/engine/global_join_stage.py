@@ -15,6 +15,7 @@
 """
 import logging
 import os
+import time
 from collections import defaultdict
 from datetime import datetime
 from typing import Dict, List, Optional, Set
@@ -86,6 +87,11 @@ class GlobalJoinStage:
         # 都算接触)。只用于"打标记"(touching_map), 完全不参与下面的合并(纳入判据)逻辑。
         self._touch_evalue = touch_evalue
         self._touching_map: Dict[str, Set[str]] = defaultdict(set)
+        # 逐基因组的耗时与比对/合并统计(不持久化, 只在内存里供 Pipeline/CLI 汇总到 genome_perf_stats.tsv): {genome_id: {...}}。
+        # 每次 `run` 开头清空, 调用 `run` 之后才有意义; 没有局部代表的基因组也会记一条(计数为 0)。
+        self.genome_stats: Dict[str, Dict[str, object]] = {}
+        # 当前正在处理的基因组的计数器, 由 `run` 在每个基因组前重置, `_process_genome`/`_decide_and_apply` 累加。
+        self._cur_stats: Dict[str, int] = defaultdict(int)
 
     def run(
         self,
@@ -111,6 +117,7 @@ class GlobalJoinStage:
         ssn_edges = set(initial_ssn_edges) if initial_ssn_edges is not None else set()
         self._cluster_counter = initial_cluster_counter
         self._touching_map = defaultdict(set)
+        self.genome_stats = {}
         # 继承来的历史条目单独保存(深拷贝, 不修改调用方传入的对象), 最后重映射
         # 后再并入 self._touching_map。
         inherited_touching: Dict[str, Set[str]] = {
@@ -128,7 +135,18 @@ class GlobalJoinStage:
                 idx, total, genome_id, intra.n_representatives,
                 global_lib.n_active_clusters, global_lib.n_representatives,
             )
+            self._cur_stats = defaultdict(int)
+            genome_start = time.perf_counter()
             self._process_genome(genome, intra, global_lib, ssn_edges)
+            self.genome_stats[genome_id] = {
+                "seconds": round(time.perf_counter() - genome_start, 3),
+                "n_query_genes": self._cur_stats.get("n_query_genes", 0),
+                "n_hits": self._cur_stats.get("n_hits", 0),
+                "n_hits_touching": self._cur_stats.get("n_hits_touching", 0),
+                "n_hits_pass": self._cur_stats.get("n_hits_pass", 0),
+                "n_new_clusters": self._cur_stats.get("n_new_clusters", 0),
+                "n_merged_clusters": self._cur_stats.get("n_merged_clusters", 0),
+            }
             logger.info(
                 "Join [%d/%d] %s: %d clusters, %d representatives",
                 idx, total, genome_id,
@@ -259,6 +277,8 @@ class GlobalJoinStage:
             hits = []
 
         self._dump_hits(hits, "join")
+        self._cur_stats["n_query_genes"] = len(query_genes)
+        self._cur_stats["n_hits"] = len(hits)
 
         # 【新增, 接触判据/纳入判据解耦设计方案】接触判据: 只打标记, 不参与 merge。默认(touch_evalue=None)所有返回 hit 都算接触。方向说明: 本次
         # search 的 query=全局代表、subject=本基因组基因, 故 hit.query_id 是全局代表 -> gene_to_cluster[hit.query_id]
@@ -269,12 +289,14 @@ class GlobalJoinStage:
             cluster_id = global_lib.gene_to_cluster.get(hit.query_id)
             if cluster_id is not None:
                 self._touching_map[genome.genome_id].add(cluster_id)
+                self._cur_stats["n_hits_touching"] += 1
 
         # 【现有, 不变】纳入判据: 只有强 hit 参与合并(进而决定 cutoff_ii 成员/代表)
         hits_by_gene: Dict[str, List[AlignmentResult]] = defaultdict(list)
         for hit in hits:
             if passes_inclusion_cutoff(hit, self._cutoff_i, self._cutoff_c, self._cov_mode):
                 hits_by_gene[hit.subject_id].append(hit)
+                self._cur_stats["n_hits_pass"] += 1
 
         for rep_id in sorted(intra.local_representatives):
             rep_gene = genes_by_id[rep_id]
@@ -322,6 +344,7 @@ class GlobalJoinStage:
             # 路径①: 零簇命中 -> 创建新簇
             cluster_id = self._new_cluster_id()
             global_lib.add_new_cluster(cluster_id, rep_gene)
+            self._cur_stats["n_new_clusters"] += 1
             self._publish(
                 ClusterCreated(
                     timestamp=_now(),
@@ -364,6 +387,7 @@ class GlobalJoinStage:
             for hit in hit_by_cluster.values()
         )
         merged_id = self._new_cluster_id()
+        self._cur_stats["n_merged_clusters"] += 1
         if any_cutoff_ii:
             global_lib.merge_clusters(cluster_ids, merged_id)
             global_lib.add_member_only(merged_id, rep_gene)

@@ -856,3 +856,93 @@ def test_append_records_wall_seconds_for_every_stage(tmp_path):
     assert set(appended.stage_seconds) == _STAGE_KEYS
     for value in appended.stage_seconds.values():
         _assert_timed(value)
+
+
+
+# ---------------------------------------------------------------- 逐基因组统计(PipelineResult.genome_stats)
+
+
+_INTRA_STAT_KEYS = {
+    "seconds", "n_genes", "n_hits", "n_hits_pass", "n_local_clusters", "n_representatives",
+}
+_JOIN_STAT_KEYS = {
+    "seconds", "n_query_genes", "n_hits", "n_hits_touching", "n_hits_pass",
+    "n_new_clusters", "n_merged_clusters",
+}
+
+
+def test_run_collects_intra_and_join_stats_for_every_loaded_genome(tmp_path):
+    file_a = tmp_path / "gA.faa"
+    file_b = tmp_path / "gB.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+    _write_fasta(str(file_b), [("y", "MKL")])
+
+    result = _make_pipeline(FileRepository(str(tmp_path / "state"))).run(
+        [str(file_a), str(file_b)]
+    )
+
+    assert set(result.genome_stats) == {"intra", "join"}
+    assert set(result.genome_stats["intra"]) == set(result.genomes)
+    assert set(result.genome_stats["join"]) == set(result.genomes)
+    for row in result.genome_stats["intra"].values():
+        assert set(row) == _INTRA_STAT_KEYS
+    for row in result.genome_stats["join"].values():
+        assert set(row) == _JOIN_STAT_KEYS
+
+
+def test_resume_of_fully_saved_state_collects_no_genome_stats(tmp_path):
+    file_path = tmp_path / "g1.faa"
+    _write_fasta(str(file_path), [("x", "MKV")])
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_path)])
+
+    resumed = _make_pipeline(repo).resume([str(file_path)])
+
+    assert resumed.genome_stats == {"intra": {}, "join": {}}
+
+
+def test_resume_from_partial_state_collects_stats_only_for_stages_that_reran(tmp_path):
+    file_path = tmp_path / "g1.faa"
+    _write_fasta(str(file_path), [("x", "MKV")])
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_path)])
+    for name in ("join_result.pkl", "complete_ssn.pkl", "families.pkl"):
+        path = tmp_path / "state" / name
+        if path.exists():
+            os.remove(path)
+
+    resumed = _make_pipeline(repo).resume([str(file_path)])
+
+    assert resumed.genome_stats["intra"] == {}
+    assert set(resumed.genome_stats["join"]) == set(resumed.genomes)
+
+
+def test_append_collects_stats_only_for_the_newly_processed_genomes(tmp_path):
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+    repo = FileRepository(str(tmp_path / "state"))
+    first = _make_pipeline(repo).run([str(file_a)])
+
+    append_dir = tmp_path / "append"
+    append_dir.mkdir()
+    file_b = append_dir / "gB.faa"
+    _write_fasta(str(file_b), [("y", "MKL")])
+    appended = _make_pipeline(repo).append([str(file_b)])
+
+    new_ids = set(appended.genomes) - set(first.genomes)
+    assert len(new_ids) == 1
+    assert set(appended.genome_stats["intra"]) == new_ids
+    assert set(appended.genome_stats["join"]) == new_ids
+
+
+def test_pipeline_reuse_does_not_leak_stats_between_calls(tmp_path):
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+    repo = FileRepository(str(tmp_path / "state"))
+    pipeline = _make_pipeline(repo)
+    first = pipeline.run([str(file_a)])
+    assert first.genome_stats["intra"]
+
+    resumed = pipeline.resume([str(file_a)])
+
+    assert resumed.genome_stats == {"intra": {}, "join": {}}

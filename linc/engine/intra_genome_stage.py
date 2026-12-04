@@ -29,6 +29,7 @@
 做轻量级查表计算,不产生新的比对开销。
 """
 import logging
+import time
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
@@ -99,6 +100,9 @@ class IntraGenomeStage:
         # search() 落盘的中间文件(search_intra_self/) 结果已转存进 pairwise_hits, 默认用完即删, 避免 linc_work 无限累积; 设为
         # False 可保留以便调试。
         self._cleanup_intermediate = cleanup_intermediate
+        # 逐基因组的耗时与比对统计(不持久化, 只在内存里供 Pipeline/CLI 汇总到 genome_perf_stats.tsv): {genome_id: {...}}。
+        # 每次 `run(genome)` 只处理一个基因组, 所以按 genome_id 累积(同一 id 再次 run 会覆盖); 调用 `run` 之后才有意义。
+        self.genome_stats: Dict[str, Dict[str, object]] = {}
 
     def run(self, genome: Genome) -> GenomeIntraResult:
         """对单个基因组做组内自比对, 聚成局部簇并为每个簇选出代表。
@@ -111,10 +115,19 @@ class IntraGenomeStage:
         句柄, 以及按 `edge_completion_mode` 裁剪后的 `pairwise_hits`(保存的是原始全部 hit 的
         子集, 而不是仅最佳 hit)。基因组没有基因时返回只含 genome_id 的空结果。
         """
+        start = time.perf_counter()
         genes = genome.genes
         n_genes = len(genes)
 
         if n_genes == 0:
+            self.genome_stats[genome.genome_id] = {
+                "seconds": round(time.perf_counter() - start, 3),
+                "n_genes": 0,
+                "n_hits": 0,
+                "n_hits_pass": 0,
+                "n_local_clusters": 0,
+                "n_representatives": 0,
+            }
             return GenomeIntraResult(genome_id=genome.genome_id)
 
         # build_index 持久化建库:建一次索引, 后续 GlobalJoinStage 反过来用全局库 query 该索引, 复用而不重新建库(详见
@@ -128,6 +141,7 @@ class IntraGenomeStage:
 
         adjacency: _Adjacency = {}
         pairwise_hits: List[AlignmentResult] = []
+        n_hits_pass = 0
         graph = nx.Graph()
         graph.add_nodes_from(gene.gene_id for gene in genes)
         for hit in hits:
@@ -136,6 +150,9 @@ class IntraGenomeStage:
             pairwise_hits.append(hit)
             if passes_inclusion_cutoff(hit, self._cutoff_i, self._cutoff_c, self._cov_mode):
                 graph.add_edge(hit.query_id, hit.subject_id)
+                n_hits_pass += 1
+        # 统计口径: 去掉自身比对后的原始 hit 数(裁剪 pairwise_hits 之前)与其中通过纳入判据的数量。
+        n_hits_total = len(pairwise_hits)
 
         # 每对无序基因只取一条最佳 hit (identity -> coverage -> bitscore -> 字典序), 同一条 hit 的 identity 与 coverage
         # 一起存入邻接表, 不再各自"后写覆盖"。同步记录 coverage, 用于代表选取阶段的高置信判定不再只看 identity。建图(上方)仍遍历全部 hit,
@@ -185,6 +202,15 @@ class IntraGenomeStage:
             )
 
         pairwise_hits = self._trim_pairwise_hits(pairwise_hits, local_representatives)
+
+        self.genome_stats[genome.genome_id] = {
+            "seconds": round(time.perf_counter() - start, 3),
+            "n_genes": n_genes,
+            "n_hits": n_hits_total,
+            "n_hits_pass": n_hits_pass,
+            "n_local_clusters": len(local_clusters),
+            "n_representatives": len(local_representatives),
+        }
 
         result = GenomeIntraResult(
             genome_id=genome.genome_id,

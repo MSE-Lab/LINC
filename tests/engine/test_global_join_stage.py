@@ -616,3 +616,77 @@ def test_without_initial_touching_map_behaviour_is_unchanged():
     )
 
     assert set(result.touching_map) == {"g2"}
+
+
+
+# ---------------------------------------------------------------- 逐基因组统计(genome_stats)
+
+
+def test_genome_stats_first_genome_creates_cluster_without_searching():
+    a = _gene("g1", 1)
+    genome, intra = _make_genome_and_intra("g1", [a], [a.gene_id])
+
+    stage = _stage(MockAligner())
+    stage.run({"g1": genome}, {"g1": intra})
+
+    stats = stage.genome_stats["g1"]
+    assert stats["n_query_genes"] == 0
+    assert stats["n_hits"] == 0
+    assert stats["n_hits_touching"] == 0
+    assert stats["n_hits_pass"] == 0
+    assert stats["n_new_clusters"] == 1
+    assert stats["n_merged_clusters"] == 0
+    assert isinstance(stats["seconds"], float)
+    assert stats["seconds"] >= 0.0
+
+
+def test_genome_stats_high_confidence_hit_joins_existing_cluster():
+    # 两个基因组基因数与代表数相同, Order-D 按 genome_id 排序, g1 先处理、g2 后处理。
+    a = _gene("g1", 1)
+    b = _gene("g2", 1)
+    genome_a, intra_a = _make_genome_and_intra("g1", [a], [a.gene_id])
+    genome_b, intra_b = _make_genome_and_intra("g2", [b], [b.gene_id])
+    aligner = MockAligner()
+    aligner.set_result(a.gene_id, b.gene_id, _result(a, b, 0.9))
+
+    stage = _stage(aligner, cutoff_i=0.5, cutoff_ii=0.8)
+    result = stage.run({"g1": genome_a, "g2": genome_b}, {"g1": intra_a, "g2": intra_b})
+
+    assert result.processing_order == ["g1", "g2"]
+    second = stage.genome_stats["g2"]
+    assert second["n_query_genes"] == 1
+    assert second["n_hits"] >= 1
+    assert second["n_hits_touching"] >= 1
+    assert second["n_hits_pass"] >= 1
+    # 高置信并入已有簇: 既不新建簇也不合并。
+    assert second["n_new_clusters"] == 0
+    assert second["n_merged_clusters"] == 0
+    assert result.n_clusters_final == 1
+
+
+def test_genome_stats_genome_without_local_representatives_has_zero_counts():
+    a = _gene("g1", 1)
+    genome, intra = _make_genome_and_intra("g1", [a], [])
+
+    stage = _stage(MockAligner())
+    stage.run({"g1": genome}, {"g1": intra})
+
+    stats = stage.genome_stats["g1"]
+    assert stats["n_query_genes"] == 0
+    assert stats["n_hits"] == 0
+    assert stats["n_new_clusters"] == 0
+    assert stats["n_merged_clusters"] == 0
+
+
+def test_genome_stats_are_reset_at_the_start_of_every_run():
+    a = _gene("g1", 1)
+    b = _gene("g2", 1)
+    genome_a, intra_a = _make_genome_and_intra("g1", [a], [a.gene_id])
+    genome_b, intra_b = _make_genome_and_intra("g2", [b], [b.gene_id])
+
+    stage = _stage(MockAligner())
+    stage.run({"g1": genome_a}, {"g1": intra_a})
+    assert set(stage.genome_stats) == {"g1"}
+
+    stage.run({"g2": genome_b}, {"g2": intra_b})
+    assert set(stage.genome_stats) == {"g2"}
