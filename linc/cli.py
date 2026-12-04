@@ -63,6 +63,7 @@ from .utils.genome_perf_stats import (
     read_genome_perf_stats,
     write_genome_perf_stats,
 )
+from .utils.collapse_report import COLLAPSE_MAP_FILENAME, build_collapse_rows, write_collapse_map
 from .utils.genome_report import GENOME_REPORT_FILENAME, build_genome_report, write_genome_report
 from .utils.lock import PipelineLockedError, acquire_pipeline_lock
 from .utils.manifest import (
@@ -496,6 +497,23 @@ def _write_genome_report(result, output_dir: str) -> Optional[str]:
         return None
 
 
+def _write_collapse_map(result, output_dir: str) -> Optional[str]:
+    """写出 `<output_dir>/collapse_map.tsv`(每个被折叠基因一行), 返回文件路径。
+
+    只在本次运行实际算出了折叠细节(family_mode=collapsed 且映射非空)时写出: full_graph 模式不生成;
+    `resume` 在 ssn 与 family 都复用而未补算折叠时也不写, 保留已有文件不动。`append` 和重跑过 ssn/family 的
+    `resume` 按当前完整结果整体重写, 不与旧文件合并。任何失败都只打 warning 并返回 None, 不让已经成功的运行失败。
+    """
+    if not result.collapse_details:
+        return None
+    try:
+        rows = build_collapse_rows(result.collapse_details, result.genomes, result.families)
+        return write_collapse_map(rows, os.path.join(output_dir, COLLAPSE_MAP_FILENAME))
+    except Exception as exc:
+        logger.warning("Could not write the collapse map (%s); the run itself is unaffected", exc)
+        return None
+
+
 def _write_genome_perf_stats(result, output_dir: str, mode: str) -> Optional[str]:
     """写出/更新 `<output_dir>/genome_perf_stats.tsv`(逐基因组的耗时与比对统计), 返回文件路径。
 
@@ -597,6 +615,7 @@ def _write_outputs_and_print_summary(
     genome_report_path = _write_genome_report(result, output_dir)
     genome_perf_stats_path = _write_genome_perf_stats(result, output_dir, run_mode)
     data_quality = _write_data_quality_report(result, output_dir, run_mode)
+    collapse_map_path = _write_collapse_map(result, output_dir)
 
     manifest_path: Optional[str] = None
     if manifest_callback is not None:
@@ -643,6 +662,8 @@ def _write_outputs_and_print_summary(
         outputs.append(genome_perf_stats_path)
     if data_quality is not None:
         outputs.append(data_quality[0])
+    if collapse_map_path is not None:
+        outputs.append(collapse_map_path)
     outputs.append(os.path.join(output_dir, "*_summary.json"))
     if manifest_path is not None:
         outputs.append(manifest_path)

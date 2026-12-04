@@ -16,7 +16,13 @@ from linc.core.entities import (
     LocalCluster,
     SSNEdge,
 )
-from linc.engine.collapse import compute_collapse_map
+from linc.engine.collapse import (
+    KIND_GLOBAL_MEMBER,
+    KIND_LOCAL_MEMBER,
+    CollapseRecord,
+    compute_collapse_details,
+    compute_collapse_map,
+)
 from linc.engine.family_refine_stage import FamilyRefineStage
 
 
@@ -156,6 +162,88 @@ def test_local_member_anchor_uses_best_hit_identity_for_asymmetric_pairs():
         )
         result = compute_collapse_map(join, {"g": intra}, 0.8, 0.5)
         assert result["X"] == "R1"
+
+
+def _details_fixture():
+    """R1/R2 为全局代表, M 为全局成员, L 为已折叠局部代表, X 为 L 的局部成员(与 L 有一条 hit)。"""
+    cluster = Cluster(
+        cluster_id="c1", representative_ids={"R1", "R2"},
+        member_ids={"R1", "R2", "M", "L"},
+    )
+    join = _join(
+        [cluster],
+        [
+            _edge("M", "R1", identity=0.85, coverage=0.7),
+            _edge("M", "R2", identity=0.95, coverage=0.6),
+            _edge("L", "R1", identity=0.9, coverage=0.8),
+        ],
+    )
+    hit = AlignmentResult(
+        query_id="L", subject_id="X", identity=0.88,
+        query_cover=0.9, subject_cover=0.75,
+        evalue=0.0, bitscore=100.0, alignment_length=100,
+    )
+    intra = GenomeIntraResult(
+        genome_id="g",
+        local_clusters=[
+            LocalCluster(cluster_id="lc", member_ids={"L", "X"}, representative_ids=["L"]),
+        ],
+        pairwise_hits=[hit],
+    )
+    return join, {"g": intra}
+
+
+def test_details_global_member_records_anchor_and_evidence_edge_values():
+    join, intra = _details_fixture()
+    details = compute_collapse_details(join, intra, cutoff_ii=0.8, cutoff_c=0.5)
+    assert details["M"] == CollapseRecord(
+        anchor="R2", kind=KIND_GLOBAL_MEMBER, identity=0.95, coverage=0.6, via=None,
+    )
+    assert details["L"] == CollapseRecord(
+        anchor="R1", kind=KIND_GLOBAL_MEMBER, identity=0.9, coverage=0.8, via=None,
+    )
+
+
+def test_details_local_member_records_via_and_best_hit_evidence():
+    join, intra = _details_fixture()
+    details = compute_collapse_details(join, intra, cutoff_ii=0.8, cutoff_c=0.5)
+    record = details["X"]
+    assert record.kind == KIND_LOCAL_MEMBER
+    assert record.anchor == "R1"
+    assert record.via == "L"
+    assert record.identity == 0.88
+    # coverage 取 hit 的 min(query_cover, subject_cover)
+    assert record.coverage == 0.75
+
+
+def test_details_local_member_without_pairwise_hit_has_empty_evidence():
+    join, intra = _details_fixture()
+    intra["g"].pairwise_hits = []
+    details = compute_collapse_details(join, intra, cutoff_ii=0.8, cutoff_c=0.5)
+    record = details["X"]
+    assert record.kind == KIND_LOCAL_MEMBER
+    assert record.anchor == "R1"
+    assert record.via == "L"
+    assert record.identity is None
+    assert record.coverage is None
+
+
+def test_collapse_map_is_thin_wrapper_over_details():
+    join, intra = _details_fixture()
+    details = compute_collapse_details(join, intra, 0.8, 0.5)
+    assert compute_collapse_map(join, intra, 0.8, 0.5) == {
+        gene: record.anchor for gene, record in details.items()
+    }
+    assert set(details) == {"M", "L", "X"}
+
+
+def test_details_does_not_mutate_inputs():
+    join, intra = _details_fixture()
+    edges_before = set(join.ssn_edges)
+    hits_before = list(intra["g"].pairwise_hits)
+    compute_collapse_details(join, intra, 0.8, 0.5)
+    assert join.ssn_edges == edges_before
+    assert intra["g"].pairwise_hits == hits_before
 
 
 def test_family_refine_expands_collapsed_genes_into_anchor_family():

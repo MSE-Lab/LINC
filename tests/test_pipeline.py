@@ -1050,3 +1050,134 @@ def test_pipeline_reuse_does_not_leak_quality_events_between_calls(tmp_path):
     resumed = pipeline.resume([str(file_a)])
 
     assert resumed.quality_events == []
+
+
+
+# ---------------------------------------------------------------- 折叠细节(PipelineResult.collapse_details)
+
+
+def _spy_collapse_details(monkeypatch):
+    """包装 `linc.pipeline.compute_collapse_details`, 记录调用次数, 返回值保持真实计算结果。"""
+    import linc.pipeline as pipeline_module
+
+    real = pipeline_module.compute_collapse_details
+    calls = []
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_module, "compute_collapse_details", spy)
+    return calls
+
+
+def test_run_computes_collapse_details_once_in_collapsed_mode(tmp_path, monkeypatch):
+    calls = _spy_collapse_details(monkeypatch)
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+
+    result = _make_pipeline(FileRepository(str(tmp_path / "state"))).run([str(file_a)])
+
+    assert len(calls) == 1
+    assert isinstance(result.collapse_details, dict)
+
+
+def test_run_in_full_graph_mode_has_no_collapse_details_and_skips_computation(tmp_path, monkeypatch):
+    calls = _spy_collapse_details(monkeypatch)
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+    pipeline = Pipeline(
+        aligner=MockAligner(),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=FileRepository(str(tmp_path / "state")),
+        config=PipelineConfig(family_mode="full_graph"),
+    )
+
+    result = pipeline.run([str(file_a)])
+
+    assert calls == []
+    assert result.collapse_details == {}
+
+
+def test_collapse_details_reach_result_and_collapsed_gene_joins_anchor_family(tmp_path, monkeypatch):
+    from linc.engine.collapse import KIND_GLOBAL_MEMBER, CollapseRecord
+    import linc.pipeline as pipeline_module
+
+    fake = {
+        "G00001|2": CollapseRecord(
+            anchor="G00001|1", kind=KIND_GLOBAL_MEMBER, identity=0.9, coverage=0.9,
+        )
+    }
+    monkeypatch.setattr(pipeline_module, "compute_collapse_details", lambda *a, **k: dict(fake))
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV"), ("y", "MKL")])
+
+    result = _make_pipeline(FileRepository(str(tmp_path / "state"))).run([str(file_a)])
+
+    assert result.collapse_details == fake
+    family_of_anchor = next(f for f in result.families if "G00001|1" in f.member_genes)
+    assert "G00001|2" in family_of_anchor.member_genes
+
+
+def test_resume_of_fully_saved_state_does_not_recompute_collapse_details(tmp_path, monkeypatch):
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_a)])
+    calls = _spy_collapse_details(monkeypatch)
+
+    resumed = _make_pipeline(repo).resume([str(file_a)])
+
+    assert calls == []
+    assert resumed.collapse_details == {}
+
+
+def test_resume_that_only_reruns_family_stage_recomputes_collapse_details(tmp_path, monkeypatch):
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_a)])
+    os.remove(tmp_path / "state" / "families.pkl")
+    calls = _spy_collapse_details(monkeypatch)
+
+    resumed = _make_pipeline(repo).resume([str(file_a)])
+
+    assert len(calls) == 1
+    assert resumed.stage_seconds["family"] is not None
+    assert isinstance(resumed.collapse_details, dict)
+
+
+def test_append_computes_collapse_details_on_the_merged_result(tmp_path, monkeypatch):
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_a)])
+    append_dir = tmp_path / "append"
+    append_dir.mkdir()
+    file_b = append_dir / "gB.faa"
+    _write_fasta(str(file_b), [("y", "MKL")])
+    calls = _spy_collapse_details(monkeypatch)
+
+    appended = _make_pipeline(repo).append([str(file_b)])
+
+    assert len(calls) == 1
+    assert isinstance(appended.collapse_details, dict)
+
+
+def test_collapse_details_are_not_persisted_in_state(tmp_path, monkeypatch):
+    from linc.engine.collapse import KIND_GLOBAL_MEMBER, CollapseRecord
+    import linc.pipeline as pipeline_module
+
+    fake = {
+        "G00001|2": CollapseRecord(
+            anchor="G00001|1", kind=KIND_GLOBAL_MEMBER, identity=0.9, coverage=0.9,
+        )
+    }
+    monkeypatch.setattr(pipeline_module, "compute_collapse_details", lambda *a, **k: dict(fake))
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV"), ("y", "MKL")])
+    state_dir = tmp_path / "state"
+    _make_pipeline(FileRepository(str(state_dir))).run([str(file_a)])
+
+    assert not any("collapse" in name for name in os.listdir(state_dir))

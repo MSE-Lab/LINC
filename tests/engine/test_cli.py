@@ -1871,3 +1871,162 @@ def test_data_quality_report_write_failure_does_not_fail_the_run(tmp_path, monke
     outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
     assert "data_quality_report.tsv" not in outputs_line
     assert "Data quality:" not in result.stdout
+
+
+# ---------------------------------------------------------------- collapse_map.tsv(折叠映射报告)
+
+
+def _collapse_map_path(output_dir):
+    return output_dir / "collapse_map.tsv"
+
+
+def _read_collapse_map(output_dir) -> list:
+    lines = _collapse_map_path(output_dir).read_text(encoding="utf-8").splitlines()
+    header = lines[0].split("\t")
+    return [dict(zip(header, line.split("\t"))) for line in lines[1:]]
+
+
+def _patch_fake_collapse_details(monkeypatch):
+    """让流水线把 G00001|2(原始 ID g2)折叠到 G00001|1(原始 ID g1), 从而得到确定的非空折叠细节。"""
+    import linc.pipeline as pipeline_module
+    from linc.engine.collapse import KIND_GLOBAL_MEMBER, CollapseRecord
+
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(1)
+        return {
+            "G00001|2": CollapseRecord(
+                anchor="G00001|1", kind=KIND_GLOBAL_MEMBER, identity=0.9, coverage=0.8,
+            )
+        }
+
+    monkeypatch.setattr(pipeline_module, "compute_collapse_details", fake)
+    return calls
+
+
+def test_run_writes_collapse_map_in_collapsed_mode_and_lists_it_in_outputs_line(tmp_path, monkeypatch):
+    from linc.utils.collapse_report import COLUMNS
+
+    _patch_fake_collapse_details(monkeypatch)
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    header = _collapse_map_path(output_dir).read_text(encoding="utf-8").splitlines()[0]
+    assert header.split("\t") == COLUMNS
+    rows = _read_collapse_map(output_dir)
+    assert len(rows) == 1
+    assert rows[0]["gene"] == "g2"
+    assert rows[0]["genome_name"] == "genome01"
+    assert rows[0]["anchor"] == "g1"
+    assert rows[0]["anchor_genome_name"] == "genome01"
+    assert rows[0]["kind"] == "global_member"
+    assert rows[0]["identity"] == "0.9000"
+    assert rows[0]["coverage"] == "0.8000"
+    assert rows[0]["via"] == ""
+    assert rows[0]["family_id"].startswith("OG")
+    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
+    assert "collapse_map.tsv" in outputs_line
+    assert not (output_dir / "collapse_map.tsv.tmp").exists()
+
+
+def test_collapse_map_family_id_matches_orthogroups_txt(tmp_path, monkeypatch):
+    _patch_fake_collapse_details(monkeypatch)
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+
+    family_id = _read_collapse_map(output_dir)[0]["family_id"]
+    line = next(
+        line for line in (output_dir / "Orthogroups.txt").read_text(encoding="utf-8").splitlines()
+        if line.startswith(family_id + ":")
+    )
+    assert "g2" in line.split(": ", 1)[1].split()
+
+
+def test_run_in_full_graph_mode_does_not_write_collapse_map(tmp_path, monkeypatch):
+    calls = _patch_fake_collapse_details(monkeypatch)
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-o", str(output_dir), "--family-mode", "full_graph"]
+    )
+
+    assert result.exit_code == 0
+    assert calls == []
+    assert not _collapse_map_path(output_dir).exists()
+    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
+    assert "collapse_map.tsv" not in outputs_line
+
+
+def test_resume_of_fully_saved_state_leaves_existing_collapse_map_untouched(tmp_path, monkeypatch):
+    _patch_fake_collapse_details(monkeypatch)
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+    _collapse_map_path(output_dir).write_text("sentinel\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir), "--resume"])
+
+    assert result.exit_code == 0
+    assert _collapse_map_path(output_dir).read_text(encoding="utf-8") == "sentinel\n"
+    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
+    assert "collapse_map.tsv" not in outputs_line
+
+
+def test_resume_that_reruns_family_stage_rewrites_collapse_map(tmp_path, monkeypatch):
+    _patch_fake_collapse_details(monkeypatch)
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+    _collapse_map_path(output_dir).write_text("sentinel\n", encoding="utf-8")
+    os.remove(output_dir / "linc_work" / "state" / "families.pkl")
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir), "--resume"])
+
+    assert result.exit_code == 0
+    rows = _read_collapse_map(output_dir)
+    assert [row["gene"] for row in rows] == ["g2"]
+
+
+def test_append_rewrites_collapse_map_from_the_merged_result(tmp_path, monkeypatch):
+    _patch_fake_collapse_details(monkeypatch)
+    input_dir = _make_manifest_inputs(tmp_path)
+    append_dir = tmp_path / "batch2"
+    append_dir.mkdir()
+    _write_fasta(str(append_dir / "genome02.faa"), [("h1", "MKV")])
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+    _collapse_map_path(output_dir).write_text("sentinel\n", encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-a", str(append_dir), "-o", str(output_dir)]
+    )
+
+    assert result.exit_code == 0
+    rows = _read_collapse_map(output_dir)
+    assert [row["gene"] for row in rows] == ["g2"]
+
+
+def test_collapse_map_write_failure_only_warns_and_does_not_fail_the_run(tmp_path, monkeypatch):
+    _patch_fake_collapse_details(monkeypatch)
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    def _boom(rows, path):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli_module, "write_collapse_map", _boom)
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    assert (output_dir / "Orthogroups.txt").exists()
+    assert not _collapse_map_path(output_dir).exists()
+    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
+    assert "collapse_map.tsv" not in outputs_line

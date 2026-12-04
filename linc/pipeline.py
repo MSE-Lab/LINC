@@ -32,7 +32,7 @@ from .core.entities import (
     IncrementalResult,
     OrthologFamily,
 )
-from .engine.collapse import compute_collapse_map
+from .engine.collapse import CollapseRecord, compute_collapse_details
 from .engine.family_refine_stage import FamilyRefineStage
 from .engine.genome_load_stage import GenomeLoadStage, build_input_signature
 from .engine.global_join_stage import GlobalJoinStage
@@ -122,6 +122,9 @@ class PipelineResult:
     # 数据质量事件(load 阶段与 family 阶段): 只含本次实际重跑的阶段(resume 复用的阶段没有事件, append 的 load 事件只含新加载的基因组)。
     # 不持久化, 由 CLI 合并进 `data_quality_report.tsv`。
     quality_events: List[QualityEvent] = field(default_factory=list)
+    # 折叠细节 `{被折叠基因: CollapseRecord}`: 仅 family_mode=collapsed 且本次实际计算了折叠映射时非空
+    # (resume 在 ssn 与 family 都复用时不补算, append 按合并后的完整结果计算)。不持久化, 由 CLI 写成 `collapse_map.tsv`。
+    collapse_details: Dict[str, CollapseRecord] = field(default_factory=dict)
 
 
 STAGE_NAMES = ("load", "intra", "join", "ssn", "family")
@@ -379,19 +382,32 @@ class Pipeline:
         )
         return ssn_stage.run(loaded_genomes, intra_results, join_result)
 
+    def _collapse_details(
+        self,
+        intra_results: Dict[str, GenomeIntraResult],
+        join_result: IncrementalResult,
+    ) -> Dict[str, CollapseRecord]:
+        """按 family_mode 计算折叠细节(非 collapsed 模式为空)。"""
+        config = self._config
+        if config.family_mode != "collapsed":
+            return {}
+        details = compute_collapse_details(
+            join_result, intra_results, config.cutoff_ii, config.cutoff_c
+        )
+        logger.debug("family_mode=collapsed: collapsed %d gene(s)", len(details))
+        return details
+
+    @staticmethod
+    def _anchor_map(details: Dict[str, CollapseRecord]) -> Dict[str, str]:
+        """折叠细节 -> `{被折叠基因: 锚点}`, 供 SSN/Family 阶段使用。"""
+        return {gene: record.anchor for gene, record in details.items()}
+
     def _collapse_map(
         self,
         intra_results: Dict[str, GenomeIntraResult],
         join_result: IncrementalResult,
     ) -> Dict[str, str]:
-        config = self._config
-        if config.family_mode != "collapsed":
-            return {}
-        collapse_map = compute_collapse_map(
-            join_result, intra_results, config.cutoff_ii, config.cutoff_c
-        )
-        logger.debug("family_mode=collapsed: collapsed %d gene(s)", len(collapse_map))
-        return collapse_map
+        return self._anchor_map(self._collapse_details(intra_results, join_result))
 
     def _run_family(
         self,
@@ -463,7 +479,8 @@ class Pipeline:
 
         # collapse_map 的计算归入 ssn 阶段计时。
         with _timed(stage_seconds, "ssn"):
-            collapse_map = self._collapse_map(intra_results, join_result)
+            collapse_details = self._collapse_details(intra_results, join_result)
+            collapse_map = self._anchor_map(collapse_details)
             complete_ssn = self._run_ssn(
                 loaded_genomes, intra_results, join_result, collapse_map
             )
@@ -489,6 +506,7 @@ class Pipeline:
             stage_seconds=stage_seconds,
             genome_stats=self._genome_stats_snapshot(),
             quality_events=self._quality_events_snapshot(),
+            collapse_details=collapse_details,
         )
 
     def resume(self, genome_files: List[str], force: bool = False) -> PipelineResult:
@@ -541,11 +559,13 @@ class Pipeline:
         need_families = forced_override or not repo.has_families()
         # collapse_map 的计算归入 ssn 阶段计时(只要 ssn/family 任一需要重跑就会计算; 只重跑 family 时它的耗时不单独记录)。
         collapse_start = time.perf_counter()
-        collapse_map = (
-            self._collapse_map(intra_results, join_result)
+        # ssn 与 family 都复用时不补算折叠, collapse_details 为空(CLI 不重写 collapse_map.tsv)。
+        collapse_details = (
+            self._collapse_details(intra_results, join_result)
             if (need_ssn or need_families)
             else {}
         )
+        collapse_map = self._anchor_map(collapse_details)
         collapse_seconds = time.perf_counter() - collapse_start
 
         if need_ssn:
@@ -579,6 +599,7 @@ class Pipeline:
             stage_seconds=stage_seconds,
             genome_stats=self._genome_stats_snapshot(),
             quality_events=self._quality_events_snapshot(),
+            collapse_details=collapse_details,
         )
 
     def append(self, new_genome_files: List[str], force: bool = False) -> PipelineResult:
@@ -662,7 +683,8 @@ class Pipeline:
         stage_seconds["intra"] = round(intra_seconds, 3)
 
         with _timed(stage_seconds, "ssn"):
-            collapse_map = self._collapse_map(merged_intra_results, join_result)
+            collapse_details = self._collapse_details(merged_intra_results, join_result)
+            collapse_map = self._anchor_map(collapse_details)
             complete_ssn = self._run_ssn(
                 merged_loaded, merged_intra_results, join_result, collapse_map
             )
@@ -707,4 +729,5 @@ class Pipeline:
             stage_seconds=stage_seconds,
             genome_stats=self._genome_stats_snapshot(),
             quality_events=self._quality_events_snapshot(),
+            collapse_details=collapse_details,
         )
