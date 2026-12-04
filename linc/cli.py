@@ -905,19 +905,9 @@ def run(
                     f"No previous run record found under -o {output_dir} (linc_work/state); "
                     "--resume/-a requires an earlier `linc run` in that directory."
                 )
-            # 兼容旧版签名格式(纯 basename 字符串列表): 旧格式只能做 basename级别比对(无法感知内容是否被替换), 新格式为 (basename, size,
-            # mtime)三元组列表, 能进一步拦住"同名但内容已变"的误用场景(采用 大小+mtime 而非完整内容
+            # 签名为 (basename, size, mtime) 三元组列表, 能拦住"同名但内容已变"的误用场景(采用 大小+mtime 而非完整内容
             # MD5 的折中方案)。
-            is_legacy_format = bool(historical_signature) and isinstance(historical_signature[0], str)
-            if is_legacy_format:
-                current_signature = sorted(os.path.basename(f) for f in genome_files)
-                logger.warning(
-                    "Historical input_signature uses the legacy format (basename only); the check "
-                    "falls back to comparing file names and cannot detect replaced file content. "
-                    "Consider a fresh full run to upgrade the signature format."
-                )
-            else:
-                current_signature = build_input_signature(genome_files)
+            current_signature = build_input_signature(genome_files)
             if current_signature != historical_signature:
                 _exit_with_error(
                     f"The genome file set found under -i {input_dir} does not match the recorded "

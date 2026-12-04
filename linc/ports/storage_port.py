@@ -11,8 +11,7 @@ state/` 下(与现有 `linc_work/mmseqs_db` 等索引目录风格一致)。为�
 - `save_input_signature`/`load_input_signature`: 保存/加载本次(或历史) `-i` 参数对应目录下 discover 出的
   基因组文件签名列表, 供 `--resume`/`--append` 校验 `-i` 是否与历史一致。签名元素为
   `(basename, size, mtime)` 三元组(采用 大小+mtime 而非完整内容 MD5 的折中方案), 能拦住
-  "同名但内容已变"的误用场景; 历史遗留数据可能仍是纯 basename 字符串列表, 读取时原样返回,
-  由调用方(cli.py)识别格式并做兼容处理。
+  "同名但内容已变"的误用场景。
 
 具体实现见 adapters/storage/memory_repo.py(纯内存, 不支持跨进程恢复)与
 adapters/storage/file_repo.py(基于 pickle 文件, 支持跨进程 resume/append)。

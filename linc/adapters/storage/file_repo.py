@@ -421,8 +421,7 @@ class FileRepository:
         return self._exists("families")
 
     # ---- -i 输入签名(供 --resume/--append 校验一致性) ----
-    # 签名元素类型为 `(basename, size, mtime)` 三元组, 能拦住"同名但内容已变"的误用;
-    # 历史遗留数据可能仍是纯 basename 字符串, 读取时原样返回, 由调用方(cli.py)识别格式并做兼容处理。
+    # 签名元素类型为 `(basename, size, mtime)` 三元组, 能拦住"同名但内容已变"的误用。
     def save_input_signature(self, signature: List[Any]) -> None:
         self._save("input_signature", list(signature))
 

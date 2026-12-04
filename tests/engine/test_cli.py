@@ -730,29 +730,6 @@ def test_run_resume_with_same_filename_but_changed_content_exits_with_error(tmp_
     assert "history" in result.stdout or "history" in (result.stderr or "")
 
 
-def test_run_resume_with_legacy_basename_only_signature_still_works(tmp_path):
-    # 兼容历史遗留的旧版签名格式(纯 basename 字符串列表):
-    # 文件集合未变时应正常 resume 成功, 只是校验精度退化为仅比对文件名。
-    input_dir = tmp_path / "genomes"
-    input_dir.mkdir()
-    _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV"), ("g2", "MKL")])
-    output_dir = tmp_path / "out"
-
-    first = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
-    assert first.exit_code == 0
-
-    # 手动把已持久化的签名改写为旧版格式(纯 basename 字符串列表)。
-    from linc.adapters.storage.file_repo import FileRepository
-    state_dir = os.path.join(str(output_dir), "linc_work", "state")
-    repo = FileRepository(state_dir)
-    repo.save_input_signature(["genome01.faa"])
-
-    second = runner.invoke(
-        app, ["run", "-i", str(input_dir), "-o", str(output_dir), "--resume"],
-    )
-    assert second.exit_code == 0
-
-
 def test_run_append_nonexistent_dir_exits_with_error(tmp_path):
     input_dir = tmp_path / "genomes"
     input_dir.mkdir()
