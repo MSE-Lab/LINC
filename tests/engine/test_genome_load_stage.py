@@ -270,6 +270,48 @@ def test_existing_genomes_no_conflict_succeeds_and_continues_numbering(tmp_path)
     assert result["G00002"].source_file_name == "genome02"
 
 
+def test_existing_failed_genome_does_not_block_same_filename_and_gets_new_id(tmp_path):
+    # 历史中 FAILED 的基因组没有产出任何结果, 不参与文件名冲突检测;
+    # 同名的修好文件会被分配新编号(接续历史最大编号, 含 FAILED 的), 不复用旧编号。
+    from linc.core.entities import Genome
+
+    file_path = tmp_path / "foo.faa"
+    _write_fasta(str(file_path), [("g1", "MK")])
+
+    historical = {
+        "G00001": Genome(
+            genome_id="G00001", file_path="a.faa", source_file_name="bar", status=GenomeStatus.LOADED,
+        ),
+        "G00002": Genome(
+            genome_id="G00002", file_path="foo.faa", source_file_name="foo", status=GenomeStatus.FAILED,
+        ),
+    }
+
+    result = GenomeLoadStage().run([str(file_path)], existing_genomes=historical)
+
+    assert set(result.keys()) == {"G00003"}
+    assert result["G00003"].source_file_name == "foo"
+    assert result["G00003"].status == GenomeStatus.LOADED
+
+
+def test_existing_loaded_genome_same_filename_still_raises(tmp_path):
+    from linc.core.entities import Genome
+
+    file_path = tmp_path / "foo.faa"
+    _write_fasta(str(file_path), [("g1", "MK")])
+
+    historical = {
+        "G00001": Genome(
+            genome_id="G00001", file_path="foo.faa", source_file_name="foo", status=GenomeStatus.LOADED,
+        ),
+    }
+
+    with pytest.raises(GenomeIdConflictError) as exc_info:
+        GenomeLoadStage().run([str(file_path)], existing_genomes=historical)
+
+    assert "foo" in exc_info.value.conflicts
+
+
 def test_one_failed_genome_does_not_block_others(tmp_path):
     good_path = tmp_path / "good.faa"
     _write_fasta(str(good_path), [("g1", "MK")])

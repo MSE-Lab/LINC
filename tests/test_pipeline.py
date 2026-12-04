@@ -1181,3 +1181,40 @@ def test_collapse_details_are_not_persisted_in_state(tmp_path, monkeypatch):
     _make_pipeline(FileRepository(str(state_dir))).run([str(file_a)])
 
     assert not any("collapse" in name for name in os.listdir(state_dir))
+
+
+def test_append_replaces_historical_failed_genome_with_same_named_fixed_file(tmp_path):
+    from linc.core.entities import GenomeStatus
+
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    file_a = input_dir / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_a)])
+
+    # 第一次追加: gB 文件不存在, 以 FAILED 状态进入历史。
+    append_dir = tmp_path / "append"
+    append_dir.mkdir()
+    file_b = append_dir / "gB.faa"
+    first_append = _make_pipeline(repo).append([str(file_b)])
+    failed = [g for g in first_append.genomes.values() if g.source_file_name == "gB"]
+    assert len(failed) == 1
+    assert failed[0].status == GenomeStatus.FAILED
+    failed_id = failed[0].genome_id
+
+    # 修好文件后用同名文件再次追加: 不再报文件名冲突, 旧 FAILED 条目被新条目取代, 且不复用旧编号。
+    _write_fasta(str(file_b), [("y", "MKL")])
+    second_append = _make_pipeline(repo).append([str(file_b)])
+
+    b_entries = [g for g in second_append.genomes.values() if g.source_file_name == "gB"]
+    assert len(b_entries) == 1
+    assert b_entries[0].status == GenomeStatus.LOADED
+    assert b_entries[0].genome_id != failed_id
+    assert failed_id not in second_append.genomes
+    assert {g.source_file_name for g in second_append.genomes.values()} == {"gA", "gB"}
+
+    persisted = repo.load_genomes()
+    assert sorted(g.source_file_name for g in persisted.values()) == ["gA", "gB"]
+    assert failed_id not in persisted

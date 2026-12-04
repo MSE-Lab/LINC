@@ -646,7 +646,15 @@ class Pipeline:
         new_intra_results = self._run_intra(new_loaded)
         intra_seconds = time.perf_counter() - intra_start
 
-        merged_genomes = {**historical_genomes, **new_genomes}
+        # 历史中 FAILED 且与本次新文件同名的条目由新条目取代(新条目有新的 genome_id, 不复用旧编号), 避免同一 source_file_name 在合并结果里出现两次;
+        # 其余 FAILED 条目原样保留。
+        new_source_names = {g.source_file_name for g in new_genomes.values()}
+        retained_historical = {
+            gid: g
+            for gid, g in historical_genomes.items()
+            if not (g.status == GenomeStatus.FAILED and g.source_file_name in new_source_names)
+        }
+        merged_genomes = {**retained_historical, **new_genomes}
         merged_loaded = self._loaded_only(merged_genomes)
 
         # append 场景下 `historical_intra`/`historical_join` 是用"历史参数"算出的, 若本次参数不一致且用户

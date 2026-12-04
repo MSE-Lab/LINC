@@ -289,14 +289,17 @@ class GenomeLoadStage:
 
         `existing_genomes`(`--append` 设计, 为配合 genome_id 短编号化改为传入完整的历史 genomes 字典): 若传入,
         表示历史(此前已完整运行过)的 genome_id -> Genome 映射。本次用于: ①按历史 `source_file_name` 检测新文件是否与历史重名(无法自行消歧的歧义,
-        直接中断,与本次新文件之间互相重名的处理方式一致); ②新 genome_id 的编号从历史最大编号之后接续分配, 保证不与历史 genome_id 冲突、且历史已分配的
+        直接中断,与本次新文件之间互相重名的处理方式一致); 状态为 FAILED 的历史基因组不参与该检测(它没有产出任何结果, 用户修好文件后应能用同名文件重新追加,
+        新文件会被分配新的 genome_id); ②新 genome_id 的编号从历史最大编号(含 FAILED 的)之后接续分配, 保证不与历史 genome_id 冲突、且历史已分配的
         genome_id 保持不变。
         """
         self.quality_events = []
         collector = QualityEventCollector()
         existing_genomes = existing_genomes or {}
         existing_source_file_names = {
-            genome.source_file_name for genome in existing_genomes.values()
+            genome.source_file_name
+            for genome in existing_genomes.values()
+            if genome.status != GenomeStatus.FAILED
         }
         self._check_filename_conflicts(genome_files, existing_source_file_names)
 
