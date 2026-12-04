@@ -7,6 +7,7 @@ from linc.adapters.aligners.mock_adapter import MockAligner
 from linc.adapters.clustering.union_find_adapter import UnionFindClustering
 from linc.adapters.storage.file_repo import FileRepository
 from linc.pipeline import ConfigMismatchError, IndexMissingError, Pipeline, PipelineConfig
+from linc.utils import data_quality_report as dqr
 
 
 class _IndexAlwaysMissingAligner(MockAligner):
@@ -946,3 +947,106 @@ def test_pipeline_reuse_does_not_leak_stats_between_calls(tmp_path):
     resumed = pipeline.resume([str(file_a)])
 
     assert resumed.genome_stats == {"intra": {}, "join": {}}
+
+
+
+# ---------------------------------------------------------------- 数据质量事件(PipelineResult.quality_events)
+
+
+def _categories(events):
+    return {e.category for e in events}
+
+
+def test_run_collects_load_and_family_quality_events(tmp_path):
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "mkv")])
+
+    result = _make_pipeline(FileRepository(str(tmp_path / "state"))).run([str(file_a)])
+
+    load_events = [e for e in result.quality_events if e.stage == dqr.STAGE_LOAD]
+    family_events = [e for e in result.quality_events if e.stage == dqr.STAGE_FAMILY]
+    assert [(e.category, e.item, e.genome_name) for e in load_events] == [
+        (dqr.SEQUENCE_NORMALIZED, "x", "gA")
+    ]
+    assert dqr.MCL_SKIPPED_SMALL_COMPONENTS in _categories(family_events)
+
+
+def test_run_with_clean_input_has_no_load_events(tmp_path):
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+
+    result = _make_pipeline(FileRepository(str(tmp_path / "state"))).run([str(file_a)])
+
+    assert [e for e in result.quality_events if e.stage == dqr.STAGE_LOAD] == []
+    assert _categories(result.quality_events) <= {dqr.MCL_SKIPPED_SMALL_COMPONENTS}
+
+
+def test_resume_of_fully_saved_state_has_no_quality_events(tmp_path):
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "mkv")])
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_a)])
+
+    resumed = _make_pipeline(repo).resume([str(file_a)])
+
+    assert resumed.quality_events == []
+
+
+def test_resume_that_only_reruns_family_stage_has_only_family_events(tmp_path):
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "mkv")])
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_a)])
+    os.remove(tmp_path / "state" / "families.pkl")
+
+    resumed = _make_pipeline(repo).resume([str(file_a)])
+
+    assert resumed.stage_seconds["load"] is None
+    assert resumed.quality_events
+    assert all(e.stage == dqr.STAGE_FAMILY for e in resumed.quality_events)
+    assert dqr.MCL_SKIPPED_SMALL_COMPONENTS in _categories(resumed.quality_events)
+
+
+def test_resume_that_reloads_genomes_has_load_events_but_no_family_events(tmp_path):
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "mkv")])
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_a)])
+    os.remove(tmp_path / "state" / "genomes.pkl")
+
+    resumed = _make_pipeline(repo).resume([str(file_a)])
+
+    assert resumed.stage_seconds["load"] is not None
+    assert [(e.category, e.item) for e in resumed.quality_events] == [
+        (dqr.SEQUENCE_NORMALIZED, "x")
+    ]
+
+
+def test_append_load_events_only_cover_the_new_genomes(tmp_path):
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "mkv")])
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_a)])
+
+    append_dir = tmp_path / "append"
+    append_dir.mkdir()
+    file_b = append_dir / "gB.faa"
+    _write_fasta(str(file_b), [("y", "mkl")])
+    appended = _make_pipeline(repo).append([str(file_b)])
+
+    load_events = [e for e in appended.quality_events if e.stage == dqr.STAGE_LOAD]
+    assert [(e.genome_name, e.item) for e in load_events] == [("gB", "y")]
+    assert dqr.MCL_SKIPPED_SMALL_COMPONENTS in _categories(appended.quality_events)
+
+
+def test_pipeline_reuse_does_not_leak_quality_events_between_calls(tmp_path):
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "mkv")])
+    repo = FileRepository(str(tmp_path / "state"))
+    pipeline = _make_pipeline(repo)
+    first = pipeline.run([str(file_a)])
+    assert first.quality_events
+
+    resumed = pipeline.resume([str(file_a)])
+
+    assert resumed.quality_events == []

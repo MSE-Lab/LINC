@@ -14,6 +14,7 @@ import pytest
 from linc.adapters.clustering.union_find_adapter import UnionFindClustering
 from linc.core.entities import CompleteSSN, SSNEdge
 from linc.engine.family_refine_stage import FamilyRefineStage
+from linc.utils import data_quality_report as dqr
 
 
 class _OneClusterPerComponent:
@@ -450,3 +451,166 @@ def test_default_min_component_size_is_five():
         CompleteSSN(edges=_chain_edges("A", 5))
     )
     assert fake_big.call_count == 1
+
+
+
+# ---------------------------------------------------------------- 数据质量事件(quality_events)
+
+
+class _DropGenes:
+    """假 ClusteringPort: 每个连通分量各成一簇, 但把 `dropped` 里的基因从分区里去掉(模拟 mcl 返回不完整分区)。"""
+
+    def __init__(self, dropped):
+        self._dropped = set(dropped)
+
+    def cluster(self, graph: nx.Graph, **params) -> List[Set[str]]:
+        clusters = [set(component) - self._dropped for component in nx.connected_components(graph)]
+        return [cluster for cluster in clusters if cluster]
+
+    def cleanup(self, index_id=None) -> None:
+        return None
+
+
+def _events_of(stage, category):
+    return [e for e in stage.quality_events if e.category == category]
+
+
+def test_quality_events_empty_before_run():
+    stage = FamilyRefineStage(clustering=_OneClusterPerComponent())
+
+    assert stage.quality_events == []
+
+
+def test_skipped_small_components_are_counted_in_one_event():
+    complete_ssn = CompleteSSN(edges={_edge("A", "B"), _edge("C", "D")})
+    stage = FamilyRefineStage(clustering=_OneClusterPerComponent())  # 默认阈值 5, 三个分量都被跳过
+
+    stage.run(complete_ssn, all_gene_ids=["A", "B", "C", "D", "E"])
+
+    events = _events_of(stage, dqr.MCL_SKIPPED_SMALL_COMPONENTS)
+    assert len(events) == 1
+    event = events[0]
+    assert event.stage == dqr.STAGE_FAMILY
+    assert event.item == ""
+    assert event.genome_id == ""
+    assert event.count == 3
+    assert "3 of 3" in event.detail
+    assert "fewer than 5" in event.detail
+
+
+def test_skipped_event_counts_only_components_below_threshold():
+    complete_ssn = CompleteSSN(edges={_edge("A", "B"), _edge("C", "D"), _edge("D", "E")})
+    stage = FamilyRefineStage(clustering=_OneClusterPerComponent(), mcl_min_component_size=3)
+
+    stage.run(complete_ssn)
+
+    events = _events_of(stage, dqr.MCL_SKIPPED_SMALL_COMPONENTS)
+    assert len(events) == 1
+    assert events[0].count == 1
+    assert "1 of 2" in events[0].detail
+    assert "fewer than 3" in events[0].detail
+
+
+def test_no_quality_event_when_every_component_goes_through_mcl():
+    complete_ssn = CompleteSSN(edges={_edge("A", "B"), _edge("B", "C")})
+    stage = FamilyRefineStage(clustering=_OneClusterPerComponent(), mcl_min_component_size=2)
+
+    stage.run(complete_ssn)
+
+    assert stage.quality_events == []
+
+
+def test_genes_missing_from_mcl_partition_are_reported_per_gene():
+    complete_ssn = CompleteSSN(edges={
+        _edge("G00001|1", "G00001|2"),
+        _edge("G00001|2", "G00002|1"),
+    })
+    stage = FamilyRefineStage(clustering=_DropGenes({"G00002|1"}), mcl_min_component_size=2)
+
+    families = stage.run(complete_ssn)
+
+    events = _events_of(stage, dqr.MCL_MISSING_NODES_BACKFILLED)
+    assert len(events) == 1
+    event = events[0]
+    assert event.stage == dqr.STAGE_FAMILY
+    assert event.item == "G00002|1"
+    assert event.genome_id == "G00002"
+    assert event.count == 1
+    assert "mcl partition" in event.detail
+    # 兜底补回: 漏掉的基因自成一个家族, 没有静默丢失。
+    assert {frozenset(f.member_genes) for f in families} == {
+        frozenset({"G00001|1", "G00001|2"}),
+        frozenset({"G00002|1"}),
+    }
+
+
+def test_missing_gene_events_are_capped_per_genome():
+    genes = [f"G00001|{i}" for i in range(1, 61)]
+    complete_ssn = CompleteSSN(edges={_edge(genes[0], genes[i]) for i in range(1, 60)})
+    stage = FamilyRefineStage(clustering=_DropGenes(genes[1:]), mcl_min_component_size=2)
+
+    stage.run(complete_ssn)
+
+    events = _events_of(stage, dqr.MCL_MISSING_NODES_BACKFILLED)
+    assert len(events) == dqr.MAX_ITEMS_PER_GROUP + 1
+    assert events[-1].item == ""
+    assert events[-1].count == 59 - dqr.MAX_ITEMS_PER_GROUP
+    assert events[-1].genome_id == "G00001"
+
+
+def test_collapse_anchor_missing_is_reported_with_anchor_in_detail():
+    complete_ssn = CompleteSSN(edges={_edge("A", "B")})
+    stage = FamilyRefineStage(clustering=_OneClusterPerComponent(), mcl_min_component_size=2)
+
+    families = stage.run(
+        complete_ssn,
+        all_gene_ids=["A", "B"],
+        collapse_map={"G00003|9": "NO_SUCH_ANCHOR"},
+    )
+
+    events = _events_of(stage, dqr.COLLAPSE_ANCHOR_MISSING)
+    assert len(events) == 1
+    event = events[0]
+    assert event.stage == dqr.STAGE_FAMILY
+    assert event.item == "G00003|9"
+    assert event.genome_id == "G00003"
+    assert "NO_SUCH_ANCHOR" in event.detail
+    assert {frozenset(f.member_genes) for f in families} == {
+        frozenset({"A", "B"}),
+        frozenset({"G00003|9"}),
+    }
+
+
+def test_valid_collapse_map_produces_no_anchor_event():
+    complete_ssn = CompleteSSN(edges={_edge("A", "B")})
+    stage = FamilyRefineStage(clustering=_OneClusterPerComponent(), mcl_min_component_size=2)
+
+    families = stage.run(complete_ssn, all_gene_ids=["A", "B", "C"], collapse_map={"C": "A"})
+
+    assert stage.quality_events == []
+    assert [set(f.member_genes) for f in families] == [{"A", "B", "C"}]
+
+
+def test_quality_events_are_reset_on_each_run():
+    stage = FamilyRefineStage(clustering=_OneClusterPerComponent(), mcl_min_component_size=3)
+
+    stage.run(CompleteSSN(edges={_edge("A", "B")}))
+    assert len(_events_of(stage, dqr.MCL_SKIPPED_SMALL_COMPONENTS)) == 1
+
+    stage.run(CompleteSSN(edges={_edge("A", "B"), _edge("B", "C")}))
+
+    assert stage.quality_events == []
+
+
+def test_quality_events_do_not_change_family_result():
+    complete_ssn = CompleteSSN(edges={_edge("A", "B"), _edge("C", "D")})
+
+    first = FamilyRefineStage(clustering=_OneClusterPerComponent())
+    second = FamilyRefineStage(clustering=_OneClusterPerComponent())
+    result_first = first.run(complete_ssn, all_gene_ids=["A", "B", "C", "D", "E"])
+    result_second = second.run(complete_ssn, all_gene_ids=["A", "B", "C", "D", "E"])
+
+    assert [(f.family_id, f.component_id, sorted(f.member_genes)) for f in result_first] == [
+        (f.family_id, f.component_id, sorted(f.member_genes)) for f in result_second
+    ]
+    assert first.quality_events == second.quality_events

@@ -21,7 +21,7 @@ import os
 import sys
 import time
 from dataclasses import asdict
-from typing import Callable, List, NoReturn, Optional
+from typing import Callable, List, NoReturn, Optional, Tuple
 
 import typer
 
@@ -46,6 +46,16 @@ from .adapters.storage.file_repo import FileRepository, StateCorruptedError
 from .ports.aligner_port import AlignerPort
 from .ports.clustering_port import ClusteringPort
 from .pipeline import ConfigMismatchError, IndexMissingError, Pipeline, PipelineConfig
+from .utils.data_quality_report import (
+    FILE_NAME as DATA_QUALITY_REPORT_FILENAME,
+    STAGE_FAMILY,
+    STAGE_LOAD,
+    count_issues,
+    events_to_rows,
+    merge_rows as merge_data_quality_rows,
+    read_data_quality_report,
+    write_data_quality_report,
+)
 from .utils.genome_perf_stats import (
     FILE_NAME as GENOME_PERF_STATS_FILENAME,
     build_genome_perf_rows,
@@ -506,6 +516,37 @@ def _write_genome_perf_stats(result, output_dir: str, mode: str) -> Optional[str
         return None
 
 
+def _write_data_quality_report(result, output_dir: str, mode: str) -> Optional[Tuple[str, int]]:
+    """写出/更新 `<output_dir>/data_quality_report.tsv`(长表, 一行一个事件), 返回 (文件路径, issue 数)。
+
+    事件不持久化到 state, 这个文件本身就是累积记录:
+    - 全新 `run`: 丢弃旧文件, 只用本次事件;
+    - `resume`: 读取旧文件, 只替换本次实际重跑阶段(load/family)的行, 被复用阶段的行保留;
+    - `append`: 保留历史 load 行并追加新基因组的 load 行, family 行整体替换。
+    issue 数不含纯信息类别(如因分量太小而跳过 MCL 的计数)。任何失败都只打 warning 并返回 None, 不让已经成功的运行失败。
+    """
+    try:
+        path = os.path.join(output_dir, DATA_QUALITY_REPORT_FILENAME)
+        new_rows = events_to_rows(result.quality_events, result.genomes)
+        if mode == "run":
+            rows = new_rows
+        else:
+            if mode == "append":
+                replace_stages = {STAGE_FAMILY}
+            else:
+                replace_stages = {
+                    stage for stage in (STAGE_LOAD, STAGE_FAMILY)
+                    if result.stage_seconds.get(stage) is not None
+                }
+            rows = merge_data_quality_rows(read_data_quality_report(path), new_rows, replace_stages)
+        return write_data_quality_report(path, rows), count_issues(rows)
+    except Exception as exc:
+        logger.warning(
+            "Could not write the data quality report (%s); the run itself is unaffected", exc
+        )
+        return None
+
+
 def _write_outputs_and_print_summary(
     result,
     *,
@@ -525,7 +566,7 @@ def _write_outputs_and_print_summary(
     `manifest_callback` 非空时, 在全部输出写完后以五个 summary 字典(键 load/intra/join/ssn/family)调用,
     返回 manifest 路径(失败返回 None); 该路径会列入末尾 `Outputs:` 行。
 
-    `run_mode`(run/resume/append)决定 `genome_perf_stats.tsv` 是重新开始还是与旧文件合并。
+    `run_mode`(run/resume/append)决定 `genome_perf_stats.tsv` 和 `data_quality_report.tsv` 是重新开始还是与旧文件合并。
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -555,6 +596,7 @@ def _write_outputs_and_print_summary(
 
     genome_report_path = _write_genome_report(result, output_dir)
     genome_perf_stats_path = _write_genome_perf_stats(result, output_dir, run_mode)
+    data_quality = _write_data_quality_report(result, output_dir, run_mode)
 
     manifest_path: Optional[str] = None
     if manifest_callback is not None:
@@ -589,11 +631,18 @@ def _write_outputs_and_print_summary(
         f"(edge completion: {edge_completion_mode})"
     )
     typer.echo(f"Families: {family_summary['n_families']} orthogroups")
+    if data_quality is not None and data_quality[1] > 0:
+        typer.echo(
+            f"Data quality: {data_quality[1]} issue(s) recorded "
+            f"(see {DATA_QUALITY_REPORT_FILENAME})"
+        )
     outputs = [orthogroups_path, gene_genome_path]
     if genome_report_path is not None:
         outputs.append(genome_report_path)
     if genome_perf_stats_path is not None:
         outputs.append(genome_perf_stats_path)
+    if data_quality is not None:
+        outputs.append(data_quality[0])
     outputs.append(os.path.join(output_dir, "*_summary.json"))
     if manifest_path is not None:
         outputs.append(manifest_path)

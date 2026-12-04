@@ -4,6 +4,7 @@ import os
 import pytest
 
 from linc.core.entities import GenomeStatus
+from linc.utils import data_quality_report as dqr
 from linc.engine.genome_load_stage import (
     DuplicateSequenceIdError,
     GenomeIdConflictError,
@@ -608,3 +609,230 @@ def test_non_utf8_file_marks_failed_and_others_load(tmp_path):
     assert bad.status == GenomeStatus.FAILED
     assert bad.genes == []
     assert good.status == GenomeStatus.LOADED
+
+
+
+# ---------------------------------------------------------------- 数据质量事件(quality_events)
+
+
+def _events_of(stage, category):
+    return [e for e in stage.quality_events if e.category == category]
+
+
+def _write_text(path, text: str) -> None:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def test_quality_events_empty_for_clean_input(tmp_path):
+    file_path = tmp_path / "genomeA.faa"
+    _write_fasta(str(file_path), [("g1", "MKV"), ("g2", "MKVLA")])
+
+    stage = GenomeLoadStage()
+    stage.run([str(file_path)])
+
+    assert stage.quality_events == []
+
+
+def test_quality_events_empty_before_run():
+    assert GenomeLoadStage().quality_events == []
+
+
+def test_normalized_sequence_event_lists_applied_operations(tmp_path):
+    file_path = tmp_path / "genomeA.faa"
+    _write_fasta(str(file_path), [("g1 desc", "mkv*"), ("g2", "MKV")])
+
+    stage = GenomeLoadStage()
+    stage.run([str(file_path)])
+
+    events = _events_of(stage, dqr.SEQUENCE_NORMALIZED)
+    assert len(events) == 1
+    event = events[0]
+    assert event.stage == dqr.STAGE_LOAD
+    assert event.genome_id == "G00001"
+    assert event.genome_name == "genomeA"
+    assert event.item == "g1"
+    assert event.count == 1
+    assert event.detail == "upper-cased, trailing '*' stripped"
+
+
+def test_normalized_sequence_event_reports_internal_whitespace(tmp_path):
+    file_path = tmp_path / "genomeA.faa"
+    _write_text(str(file_path), ">g1\nMK V\n>g2\nMKV\n")
+
+    stage = GenomeLoadStage()
+    stage.run([str(file_path)])
+
+    events = _events_of(stage, dqr.SEQUENCE_NORMALIZED)
+    assert [(e.item, e.detail) for e in events] == [("g1", "internal whitespace removed")]
+
+
+def test_normalized_sequence_events_are_capped_per_genome(tmp_path):
+    file_path = tmp_path / "genomeA.faa"
+    _write_fasta(str(file_path), [(f"g{i}", "mkv") for i in range(60)])
+
+    stage = GenomeLoadStage()
+    stage.run([str(file_path)])
+
+    events = _events_of(stage, dqr.SEQUENCE_NORMALIZED)
+    assert len(events) == dqr.MAX_ITEMS_PER_GROUP + 1
+    assert [e.item for e in events[:3]] == ["g0", "g1", "g2"]
+    assert events[-1].item == ""
+    assert events[-1].count == 10
+    assert events[-1].genome_id == "G00001"
+
+
+def test_record_empty_after_normalization_is_reported(tmp_path):
+    file_path = tmp_path / "genomeA.faa"
+    _write_fasta(str(file_path), [("g1", "MKV"), ("g2", "*")])
+
+    stage = GenomeLoadStage()
+    stage.run([str(file_path)])
+
+    skipped = _events_of(stage, dqr.RECORD_SKIPPED_EMPTY_AFTER_NORMALIZATION)
+    assert [e.item for e in skipped] == ["g2"]
+    assert skipped[0].genome_name == "genomeA"
+
+
+def test_empty_sequence_records_are_reported_with_header_token(tmp_path):
+    file_path = tmp_path / "genomeA.faa"
+    _write_text(str(file_path), ">e1 desc\n>g1\nMKV\n>\n>g2\nMKL\n>last\n")
+
+    stage = GenomeLoadStage()
+    result = stage.run([str(file_path)])
+
+    skipped = _events_of(stage, dqr.RECORD_SKIPPED_EMPTY)
+    assert [e.item for e in skipped] == ["e1", "(empty header)", "last"]
+    assert len(result["G00001"].genes) == 2
+
+
+def test_stray_sequence_lines_before_first_header_are_counted_once(tmp_path):
+    file_path = tmp_path / "genomeA.faa"
+    _write_text(str(file_path), "MKV\nLKV\n>g1\nMKL\n")
+
+    stage = GenomeLoadStage()
+    result = stage.run([str(file_path)])
+
+    events = _events_of(stage, dqr.STRAY_SEQUENCE_BEFORE_HEADER)
+    assert len(events) == 1
+    assert events[0].count == 2
+    assert events[0].item == ""
+    assert events[0].genome_id == "G00001"
+    assert len(result["G00001"].genes) == 1
+
+
+def test_missing_file_is_reported_as_genome_failed(tmp_path):
+    good = tmp_path / "genomeB.faa"
+    _write_fasta(str(good), [("g1", "MKV")])
+    missing = tmp_path / "genomeA.faa"
+
+    stage = GenomeLoadStage()
+    result = stage.run([str(missing), str(good)])
+
+    failed = _events_of(stage, dqr.GENOME_FAILED)
+    assert result["G00001"].status == GenomeStatus.FAILED
+    assert len(failed) == 1
+    assert failed[0].genome_id == "G00001"
+    assert failed[0].genome_name == "genomeA"
+    assert "does not exist" in failed[0].detail
+
+
+def test_non_utf8_file_is_reported_as_genome_failed(tmp_path):
+    bad = tmp_path / "genomeA.faa"
+    bad.write_bytes(b">g1\n\xff\xfe\xfa\n")
+    good = tmp_path / "genomeB.faa"
+    _write_fasta(str(good), [("g2", "MKV")])
+
+    stage = GenomeLoadStage()
+    result = stage.run([str(bad), str(good)])
+
+    failed = _events_of(stage, dqr.GENOME_FAILED)
+    assert result["G00001"].status == GenomeStatus.FAILED
+    assert result["G00002"].status == GenomeStatus.LOADED
+    assert len(failed) == 1
+    assert "cannot read file" in failed[0].detail
+    assert "UnicodeDecodeError" in failed[0].detail
+
+
+def test_file_without_valid_sequences_reports_failure_and_skipped_records(tmp_path):
+    file_path = tmp_path / "genomeA.faa"
+    _write_text(str(file_path), ">e1\n>e2\n")
+
+    stage = GenomeLoadStage()
+    result = stage.run([str(file_path)])
+
+    assert result["G00001"].status == GenomeStatus.FAILED
+    assert [e.item for e in _events_of(stage, dqr.RECORD_SKIPPED_EMPTY)] == ["e1", "e2"]
+    failed = _events_of(stage, dqr.GENOME_FAILED)
+    assert len(failed) == 1
+    assert failed[0].detail == "no valid sequences parsed"
+
+
+def test_suspected_nucleotide_genome_is_reported_with_count(tmp_path):
+    file_path = tmp_path / "genomeA.fna"
+    _write_fasta(str(file_path), [("g1", "ACGT"), ("g2", "ACGTACGT"), ("g3", "ACGTAC")])
+
+    stage = GenomeLoadStage()
+    stage.run([str(file_path)])
+
+    events = _events_of(stage, dqr.SUSPECTED_NUCLEOTIDE)
+    assert len(events) == 1
+    assert events[0].count == 3
+    assert events[0].item == ""
+    assert "3/3" in events[0].detail
+    assert "ACGTUN" in events[0].detail
+
+
+def test_protein_genome_has_no_suspected_nucleotide_event(tmp_path):
+    file_path = tmp_path / "genomeA.faa"
+    _write_fasta(str(file_path), [("g1", "MKVLAAG"), ("g2", "MKVLAAGH")])
+
+    stage = GenomeLoadStage()
+    stage.run([str(file_path)])
+
+    assert _events_of(stage, dqr.SUSPECTED_NUCLEOTIDE) == []
+
+
+def test_quality_events_are_reset_on_each_run(tmp_path):
+    dirty = tmp_path / "dirty.faa"
+    _write_fasta(str(dirty), [("g1", "mkv")])
+    clean = tmp_path / "clean.faa"
+    _write_fasta(str(clean), [("g2", "MKV")])
+
+    stage = GenomeLoadStage()
+    stage.run([str(dirty)])
+    assert len(stage.quality_events) == 1
+
+    stage.run([str(clean)])
+
+    assert stage.quality_events == []
+
+
+def test_quality_events_stay_empty_when_run_raises(tmp_path):
+    dirty = tmp_path / "dirty.faa"
+    _write_fasta(str(dirty), [("g1", "mkv")])
+    invalid = tmp_path / "invalid.faa"
+    _write_fasta(str(invalid), [("g2", "MK1V")])
+
+    stage = GenomeLoadStage()
+    stage.run([str(dirty)])
+    assert stage.quality_events
+
+    with pytest.raises(InvalidSequenceError):
+        stage.run([str(invalid)])
+
+    assert stage.quality_events == []
+
+
+def test_quality_events_use_continued_genome_ids_when_appending(tmp_path):
+    first = tmp_path / "first.faa"
+    _write_fasta(str(first), [("g1", "MKV")])
+    second = tmp_path / "second.faa"
+    _write_fasta(str(second), [("g2", "mkv")])
+
+    history = GenomeLoadStage().run([str(first)])
+    stage = GenomeLoadStage()
+    stage.run([str(second)], existing_genomes=history)
+
+    events = _events_of(stage, dqr.SEQUENCE_NORMALIZED)
+    assert [(e.genome_id, e.genome_name, e.item) for e in events] == [("G00002", "second", "g2")]

@@ -1681,3 +1681,193 @@ def test_genome_perf_stats_write_failure_only_warns_and_does_not_fail_the_run(tm
     assert not (output_dir / "genome_perf_stats.tsv").exists()
     outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
     assert "genome_perf_stats.tsv" not in outputs_line
+
+
+
+# ---------------------------------------------------------------- data_quality_report.tsv(数据质量报告)
+
+
+def _make_dirty_inputs(tmp_path):
+    """genome01 里有一条小写序列(会被自动规范化并记入报告)。"""
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    _write_fasta(str(input_dir / "genome01.faa"), [("g1", "mkv"), ("g2", "MKL")])
+    return input_dir
+
+
+def _quality_path(output_dir):
+    return output_dir / "data_quality_report.tsv"
+
+
+def _read_quality_rows(output_dir) -> list:
+    lines = _quality_path(output_dir).read_text(encoding="utf-8").splitlines()
+    header = lines[0].split("\t")
+    return [dict(zip(header, line.split("\t"))) for line in lines[1:]]
+
+
+def _issue_rows(rows) -> list:
+    return [row for row in rows if row["category"] != "mcl_skipped_small_components"]
+
+
+def test_run_writes_data_quality_report_and_reports_issue_count(tmp_path):
+    from linc.utils.data_quality_report import COLUMNS
+
+    input_dir = _make_dirty_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    header = _quality_path(output_dir).read_text(encoding="utf-8").splitlines()[0]
+    assert header.split("\t") == list(COLUMNS)
+    rows = _read_quality_rows(output_dir)
+    normalized = [r for r in rows if r["category"] == "sequence_normalized"]
+    assert len(normalized) == 1
+    assert normalized[0]["stage"] == "load"
+    assert normalized[0]["genome_id"] == "G00001"
+    assert normalized[0]["genome_name"] == "genome01"
+    assert normalized[0]["item"] == "g1"
+    assert normalized[0]["detail"] == "upper-cased"
+    assert any(r["category"] == "mcl_skipped_small_components" and r["stage"] == "family" for r in rows)
+    assert f"Data quality: {len(_issue_rows(rows))} issue(s) recorded" in result.stdout
+    assert "data_quality_report.tsv" in result.stdout
+    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
+    assert "data_quality_report.tsv" in outputs_line
+    assert not (output_dir / "data_quality_report.tsv.tmp").exists()
+
+
+def test_run_with_clean_input_writes_report_without_issue_line(tmp_path):
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    rows = _read_quality_rows(output_dir)
+    assert _issue_rows(rows) == []
+    assert "Data quality:" not in result.stdout
+    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
+    assert "data_quality_report.tsv" in outputs_line
+
+
+def test_append_keeps_historical_load_rows_and_replaces_family_rows(tmp_path):
+    input_dir = _make_dirty_inputs(tmp_path)
+    append_dir = tmp_path / "batch2"
+    append_dir.mkdir()
+    _write_fasta(str(append_dir / "genome02.faa"), [("h1", "mkl")])
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-a", str(append_dir), "-o", str(output_dir)]
+    )
+
+    assert result.exit_code == 0
+    rows = _read_quality_rows(output_dir)
+    normalized = [(r["genome_name"], r["item"]) for r in rows if r["category"] == "sequence_normalized"]
+    assert normalized == [("genome01", "g1"), ("genome02", "h1")]
+    # family 行整体替换, 没有重复累积。
+    assert len([r for r in rows if r["category"] == "mcl_skipped_small_components"]) == 1
+    # load 行排在 family 行之前。
+    stages = [r["stage"] for r in rows]
+    assert stages == sorted(stages, key=lambda s: {"load": 0, "family": 1}[s])
+
+
+def test_resume_with_all_stages_reused_leaves_report_unchanged(tmp_path):
+    input_dir = _make_dirty_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+    before = _quality_path(output_dir).read_text(encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-o", str(output_dir), "--resume"]
+    )
+
+    assert result.exit_code == 0
+    assert _quality_path(output_dir).read_text(encoding="utf-8") == before
+
+
+def test_resume_that_reruns_family_replaces_only_family_rows(tmp_path):
+    from linc.utils.data_quality_report import COLUMNS
+
+    input_dir = _make_dirty_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+    # 手工往旧报告里加一条"load 行"和一条"family 行"。
+    stale_load = dict.fromkeys(COLUMNS, "")
+    stale_load.update(stage="load", category="genome_failed", genome_id="GSTALE", count="1")
+    stale_family = dict.fromkeys(COLUMNS, "")
+    stale_family.update(
+        stage="family", category="mcl_missing_nodes_backfilled", genome_id="GSTALE", item="old", count="1"
+    )
+    with open(_quality_path(output_dir), "a", encoding="utf-8") as fh:
+        for row in (stale_load, stale_family):
+            fh.write("\t".join(row[c] for c in COLUMNS) + "\n")
+    os.remove(output_dir / "linc_work" / "state" / "families.pkl")
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-o", str(output_dir), "--resume"]
+    )
+
+    assert result.exit_code == 0
+    rows = _read_quality_rows(output_dir)
+    # load 阶段被复用: 旧 load 行(含手工加入的)保留。
+    assert any(r["category"] == "genome_failed" and r["genome_id"] == "GSTALE" for r in rows)
+    assert any(r["category"] == "sequence_normalized" for r in rows)
+    # family 阶段重跑: 旧 family 行被替换。
+    assert not any(r["category"] == "mcl_missing_nodes_backfilled" for r in rows)
+    assert len([r for r in rows if r["category"] == "mcl_skipped_small_components"]) == 1
+
+
+def test_fresh_run_discards_a_stale_data_quality_report(tmp_path):
+    from linc.utils.data_quality_report import COLUMNS
+
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    stale = dict.fromkeys(COLUMNS, "")
+    stale.update(stage="load", category="genome_failed", genome_id="GSTALE", count="1")
+    _quality_path(output_dir).write_text(
+        "\t".join(COLUMNS) + "\n" + "\t".join(stale[c] for c in COLUMNS) + "\n", encoding="utf-8"
+    )
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    assert not any(r["genome_id"] == "GSTALE" for r in _read_quality_rows(output_dir))
+
+
+def test_corrupt_data_quality_report_does_not_break_resume(tmp_path):
+    from linc.utils.data_quality_report import COLUMNS
+
+    input_dir = _make_dirty_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+    _quality_path(output_dir).write_text("not a tsv at all\n", encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-o", str(output_dir), "--resume"]
+    )
+
+    assert result.exit_code == 0
+    # 旧文件不可读, 全部阶段被复用没有新事件: 只剩合法的表头。
+    assert _quality_path(output_dir).read_text(encoding="utf-8") == "\t".join(COLUMNS) + "\n"
+
+
+def test_data_quality_report_write_failure_does_not_fail_the_run(tmp_path, monkeypatch):
+    input_dir = _make_dirty_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    def _boom(path, rows):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli_module, "write_data_quality_report", _boom)
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    assert (output_dir / "Orthogroups.txt").exists()
+    assert not _quality_path(output_dir).exists()
+    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
+    assert "data_quality_report.tsv" not in outputs_line
+    assert "Data quality:" not in result.stdout

@@ -30,6 +30,14 @@ import networkx as nx
 
 from ..core.entities import CompleteSSN, OrthologFamily
 from ..ports.clustering_port import ClusteringPort
+from ..utils.data_quality_report import (
+    COLLAPSE_ANCHOR_MISSING,
+    MCL_MISSING_NODES_BACKFILLED,
+    MCL_SKIPPED_SMALL_COMPONENTS,
+    STAGE_FAMILY,
+    QualityEvent,
+    QualityEventCollector,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +75,19 @@ class FamilyRefineStage:
         self._threads = threads
         # 基因数 < 该值的连通分量不做 MCL 细分, 整体直接输出为一个家族; size >= 该值才调用 MCL。
         self._mcl_min_component_size = mcl_min_component_size
+        # 数据质量事件(不持久化, 只在内存里供 Pipeline/CLI 汇总到 data_quality_report.tsv)。每次 `run` 开头清空, 调用 `run` 之后才有意义;
+        # 事件里的 item 是内部 gene_id, 由报告构造处换成原始序列 ID。
+        self.quality_events: List[QualityEvent] = []
+
+    @staticmethod
+    def _gene_event(category: str, gene_id: str, detail: str) -> QualityEvent:
+        return QualityEvent(
+            stage=STAGE_FAMILY,
+            category=category,
+            genome_id=gene_id.split("|", 1)[0],
+            item=gene_id,
+            detail=detail,
+        )
 
     def run(
         self,
@@ -91,6 +112,8 @@ class FamilyRefineStage:
         """
         # family_mode=collapsed: collapse_map = {被折叠基因 -> 锚点代表}。
         # 被折叠基因不进入图/MCL, 聚类后按锚点所在家族展开。
+        collector = QualityEventCollector()
+        self.quality_events = []
         collapse_map = collapse_map or {}
         if collapse_map:
             if all_gene_ids is not None:
@@ -166,6 +189,10 @@ class FamilyRefineStage:
                 )
                 for gene_id in sorted(missing):
                     family_specs.append((gene_to_component_id[gene_id], {gene_id}))
+                    collector.add(self._gene_event(
+                        MCL_MISSING_NODES_BACKFILLED, gene_id,
+                        "not covered by the mcl partition; added back as its own family",
+                    ))
 
         # 按 (component_id, 排序后的成员列表) 排序, 保证 family_id 分配顺序
         # 跨运行确定(mcl 输出簇的顺序/ dict 遍历顺序不保证跨运行一致)。
@@ -186,6 +213,10 @@ class FamilyRefineStage:
                         "FamilyRefineStage: anchor %s of collapsed gene %s is not in any family; "
                         "added it back as its own family", anchor, gene_id,
                     )
+                    collector.add(self._gene_event(
+                        COLLAPSE_ANCHOR_MISSING, gene_id,
+                        f"anchor {anchor} is not in any family; added back as its own family",
+                    ))
                     family_specs.append((0, {gene_id}))
                     continue
                 expanded.setdefault(idx, set()).add(gene_id)
@@ -203,6 +234,18 @@ class FamilyRefineStage:
                     edge_density=density,
                 )
             )
+
+        if n_skipped_components:
+            collector.add(QualityEvent(
+                stage=STAGE_FAMILY,
+                category=MCL_SKIPPED_SMALL_COMPONENTS,
+                count=n_skipped_components,
+                detail=(
+                    f"{n_skipped_components} of {len(components)} connected component(s) with fewer than "
+                    f"{self._mcl_min_component_size} representative gene(s) were output directly without MCL"
+                ),
+            ))
+        self.quality_events = collector.events()
 
         logger.info(
             "Families built: %d orthogroups from %d connected components "

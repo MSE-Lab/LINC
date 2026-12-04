@@ -39,6 +39,7 @@ from .engine.global_join_stage import GlobalJoinStage
 from .engine.intra_genome_stage import IntraGenomeStage
 from .engine.ssn_builder_stage import SSNBuilderStage
 from .ports.storage_port import RepositoryPort
+from .utils.data_quality_report import QualityEvent
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +119,9 @@ class PipelineResult:
     # (resume 复用的阶段对应子字典为空, append 只含新处理的基因组, --force 重算历史基因组时它们也计入)。不持久化,
     # 由 CLI 合并进 `genome_perf_stats.tsv`。
     genome_stats: Dict[str, Dict[str, Dict[str, object]]] = field(default_factory=dict)
+    # 数据质量事件(load 阶段与 family 阶段): 只含本次实际重跑的阶段(resume 复用的阶段没有事件, append 的 load 事件只含新加载的基因组)。
+    # 不持久化, 由 CLI 合并进 `data_quality_report.tsv`。
+    quality_events: List[QualityEvent] = field(default_factory=list)
 
 
 STAGE_NAMES = ("load", "intra", "join", "ssn", "family")
@@ -153,10 +157,18 @@ class Pipeline:
         # 本次 run/resume/append 收集到的逐基因组统计(每次调用开头清空)。
         self._intra_stats: Dict[str, Dict[str, object]] = {}
         self._join_stats: Dict[str, Dict[str, object]] = {}
+        # 本次 run/resume/append 收集到的数据质量事件(每次调用开头清空)。
+        self._load_events: List[QualityEvent] = []
+        self._family_events: List[QualityEvent] = []
 
     def _reset_genome_stats(self) -> None:
         self._intra_stats = {}
         self._join_stats = {}
+        self._load_events = []
+        self._family_events = []
+
+    def _quality_events_snapshot(self) -> List[QualityEvent]:
+        return list(self._load_events) + list(self._family_events)
 
     def _genome_stats_snapshot(self) -> Dict[str, Dict[str, Dict[str, object]]]:
         return {"intra": dict(self._intra_stats), "join": dict(self._join_stats)}
@@ -414,11 +426,13 @@ class Pipeline:
             for cluster in intra.local_clusters
             for gene_id in cluster.member_ids
         }
-        return family_stage.run(
+        families = family_stage.run(
             complete_ssn,
             all_gene_ids=all_gene_ids,
             collapse_map=collapse_map,
         )
+        self._family_events = list(family_stage.quality_events)
+        return families
 
     def run(self, genome_files: List[str]) -> PipelineResult:
         """首次完整运行(无历史状态), 依次跑完 5 个 Stage 并逐一持久化。"""
@@ -429,7 +443,9 @@ class Pipeline:
         stage_seconds: Dict[str, Optional[float]] = {}
 
         with _timed(stage_seconds, "load"):
-            genomes = GenomeLoadStage().run(genome_files)
+            load_stage = GenomeLoadStage()
+            genomes = load_stage.run(genome_files)
+            self._load_events = list(load_stage.quality_events)
         # 签名与 genomes 同批原子提交, 避免只落其一导致 --resume 状态不自洽。
         self._repository.commit_state_batch(
             {"input_signature": input_signature, "genomes": genomes}
@@ -472,6 +488,7 @@ class Pipeline:
             families=families,
             stage_seconds=stage_seconds,
             genome_stats=self._genome_stats_snapshot(),
+            quality_events=self._quality_events_snapshot(),
         )
 
     def resume(self, genome_files: List[str], force: bool = False) -> PipelineResult:
@@ -495,7 +512,9 @@ class Pipeline:
             genomes = repo.load_genomes()
         else:
             with _timed(stage_seconds, "load"):
-                genomes = GenomeLoadStage().run(genome_files)
+                load_stage = GenomeLoadStage()
+                genomes = load_stage.run(genome_files)
+                self._load_events = list(load_stage.quality_events)
                 repo.save_genomes(genomes)
 
         loaded_genomes = self._loaded_only(genomes)
@@ -559,6 +578,7 @@ class Pipeline:
             families=families,
             stage_seconds=stage_seconds,
             genome_stats=self._genome_stats_snapshot(),
+            quality_events=self._quality_events_snapshot(),
         )
 
     def append(self, new_genome_files: List[str], force: bool = False) -> PipelineResult:
@@ -593,9 +613,11 @@ class Pipeline:
             self._check_genome_indexes(historical_intra, action="append")
 
         with _timed(stage_seconds, "load"):
-            new_genomes = GenomeLoadStage().run(
+            load_stage = GenomeLoadStage()
+            new_genomes = load_stage.run(
                 new_genome_files, existing_genomes=historical_genomes
             )
+            self._load_events = list(load_stage.quality_events)
         new_loaded = self._loaded_only(new_genomes)
 
         # intra 耗时含 --force 时对历史基因组的重算。
@@ -684,4 +706,5 @@ class Pipeline:
             families=families,
             stage_seconds=stage_seconds,
             genome_stats=self._genome_stats_snapshot(),
+            quality_events=self._quality_events_snapshot(),
         )

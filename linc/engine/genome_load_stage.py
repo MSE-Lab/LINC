@@ -24,9 +24,20 @@ import glob
 import logging
 import os
 from collections import defaultdict
-from typing import Dict, Iterator, List, Optional, Set, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from ..core.entities import Gene, Genome, GenomeStatus
+from ..utils.data_quality_report import (
+    GENOME_FAILED,
+    RECORD_SKIPPED_EMPTY,
+    RECORD_SKIPPED_EMPTY_AFTER_NORMALIZATION,
+    SEQUENCE_NORMALIZED,
+    STAGE_LOAD,
+    STRAY_SEQUENCE_BEFORE_HEADER,
+    SUSPECTED_NUCLEOTIDE,
+    QualityEvent,
+    QualityEventCollector,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -174,7 +185,14 @@ def build_input_signature(file_paths: List[str]) -> List[Tuple[str, int, float]]
     return sorted(signature, key=lambda item: item[0])
 
 
-def _parse_fasta(file_path: str) -> Iterator[Tuple[str, str]]:
+# 解析事件回调: (category, item, count)。category 取自 data_quality_report 的类别常量。
+ParseEventCallback = Callable[[str, str, int], None]
+
+
+def _parse_fasta(
+    file_path: str,
+    on_event: Optional[ParseEventCallback] = None,
+) -> Iterator[Tuple[str, str]]:
     """极简 FASTA 解析器,逐条产出 (header, sequence)。
 
     header 为 ">" 之后到行尾的原始文本(本阶段不保留，仅解析时使用);
@@ -185,10 +203,19 @@ def _parse_fasta(file_path: str) -> Iterator[Tuple[str, str]]:
       记录 warning 后丢弃该片段, 不计入任何基因;
     - 若某条记录的序列为空(如连续两个 ">" 行, header 之间无序列),
       记录 warning 后跳过该记录, 不产出 length=0 的空序列。
+
+    on_event: 可选回调 `(category, item, count)`, 用于把上述两类被丢弃的情况上报给数据质量报告; 空序列记录每条上报一次(item 为
+    header 第一个空白前的 token), 首个 ">" 之前的游离序列行在文件解析完后汇总上报一次(count 为行数)。不传时行为与此前完全一致。
     """
     header: str = ""
     seen_header: bool = False
     seq_chunks: List[str] = []
+    n_stray_lines = 0
+
+    def report_empty_record() -> None:
+        if on_event is not None:
+            on_event(RECORD_SKIPPED_EMPTY, header.split()[0] if header else "(empty header)", 1)
+
     with open(file_path, "r", encoding="utf-8") as fh:
         for raw_line in fh:
             line = raw_line.strip()
@@ -204,6 +231,7 @@ def _parse_fasta(file_path: str) -> Iterator[Tuple[str, str]]:
                             "FASTA record has an empty sequence; skipped: file_path=%s header=%r",
                             file_path, header,
                         )
+                        report_empty_record()
                 header = line[1:].strip()
                 seen_header = True
                 seq_chunks = []
@@ -213,6 +241,7 @@ def _parse_fasta(file_path: str) -> Iterator[Tuple[str, str]]:
                         "FASTA file has sequence lines before the first '>'; ignored: file_path=%s",
                         file_path,
                     )
+                    n_stray_lines += 1
                     continue
                 seq_chunks.append(line)
         if seen_header:
@@ -224,6 +253,9 @@ def _parse_fasta(file_path: str) -> Iterator[Tuple[str, str]]:
                     "FASTA record has an empty sequence; skipped: file_path=%s header=%r",
                     file_path, header,
                 )
+                report_empty_record()
+    if n_stray_lines and on_event is not None:
+        on_event(STRAY_SEQUENCE_BEFORE_HEADER, "", n_stray_lines)
 
 
 _GENOME_CODE_PREFIX = "G"
@@ -232,6 +264,11 @@ _GENOME_CODE_WIDTH = 5
 
 class GenomeLoadStage:
     """对应 v1 Step1 的现代化实现。"""
+
+    def __init__(self) -> None:
+        # 数据质量事件(不持久化, 只在内存里供 Pipeline/CLI 汇总到 data_quality_report.tsv)。每次 `run` 开头清空, 成功返回前写入;
+        # `run` 抛异常(序列校验失败等)时保持为空。调用 `run` 之后才有意义。
+        self.quality_events: List[QualityEvent] = []
 
     def run(
         self,
@@ -255,6 +292,8 @@ class GenomeLoadStage:
         直接中断,与本次新文件之间互相重名的处理方式一致); ②新 genome_id 的编号从历史最大编号之后接续分配, 保证不与历史 genome_id 冲突、且历史已分配的
         genome_id 保持不变。
         """
+        self.quality_events = []
+        collector = QualityEventCollector()
         existing_genomes = existing_genomes or {}
         existing_source_file_names = {
             genome.source_file_name for genome in existing_genomes.values()
@@ -269,7 +308,7 @@ class GenomeLoadStage:
             genome_id = self._format_genome_code(next_code_num)
             next_code_num += 1
             genome = self._load_single_genome(
-                genome_id, source_file_name, file_path, invalid_issues
+                genome_id, source_file_name, file_path, invalid_issues, collector
             )
             result[genome_id] = genome
         if invalid_issues:
@@ -280,6 +319,7 @@ class GenomeLoadStage:
             raise InvalidSequenceError(invalid_issues)
         self._check_sequence_id_uniqueness(result, existing_genomes)
         self._log_summary(result)
+        self.quality_events = collector.events()
         return result
 
     @staticmethod
@@ -381,17 +421,36 @@ class GenomeLoadStage:
         source_file_name: str,
         file_path: str,
         invalid_issues: Optional[List[Tuple[str, str, str]]] = None,
+        collector: Optional[QualityEventCollector] = None,
     ) -> Genome:
         """解析单个基因组文件。含非法字符的序列不在此处中断, 而是追加到
         `invalid_issues`, 由 run() 在全部文件处理完后统一抛出 InvalidSequenceError。
+
+        collector 非空时, 文件加载失败、记录被跳过、序列被规范化、疑似核酸都会作为数据质量事件记入其中(不影响原有日志与返回值)。
         """
         if invalid_issues is None:
             invalid_issues = []
+
+        def emit(category: str, item: str = "", count: int = 1, detail: str = "") -> None:
+            if collector is not None:
+                collector.add(
+                    QualityEvent(
+                        stage=STAGE_LOAD,
+                        category=category,
+                        genome_id=genome_id,
+                        genome_name=source_file_name,
+                        item=item,
+                        count=count,
+                        detail=detail,
+                    )
+                )
+
         if not os.path.isfile(file_path):
             logger.warning(
                 "Genome file does not exist; skipped and marked FAILED: genome_id=%s file_path=%s",
                 genome_id, file_path,
             )
+            emit(GENOME_FAILED, detail=f"file does not exist: {file_path}")
             return Genome(
                 genome_id=genome_id,
                 file_path=file_path,
@@ -404,7 +463,9 @@ class GenomeLoadStage:
         n_stripped_ws = n_uppercased = n_stripped_star = 0
         n_nucleotide_like = 0
         try:
-            for header, raw_sequence in _parse_fasta(file_path):
+            for header, raw_sequence in _parse_fasta(
+                file_path, lambda category, item, count: emit(category, item, count)
+            ):
                 local_id = len(genes) + 1
                 sequence, stripped_ws, uppercased, stripped_star = _normalize_sequence(
                     raw_sequence
@@ -412,16 +473,26 @@ class GenomeLoadStage:
                 n_stripped_ws += stripped_ws
                 n_uppercased += uppercased
                 n_stripped_star += stripped_star
+                seq_id = header.split()[0] if header else f"record #{local_id}"
+                if stripped_ws or uppercased or stripped_star:
+                    operations = [
+                        name for name, applied in (
+                            ("internal whitespace removed", stripped_ws),
+                            ("upper-cased", uppercased),
+                            ("trailing '*' stripped", stripped_star),
+                        ) if applied
+                    ]
+                    emit(SEQUENCE_NORMALIZED, seq_id, detail=", ".join(operations))
                 if not sequence:
                     logger.warning(
                         "FASTA record is empty after normalization; skipped: file_path=%s header=%r",
                         file_path, header,
                     )
+                    emit(RECORD_SKIPPED_EMPTY_AFTER_NORMALIZATION, seq_id)
                     continue
                 residues = set(sequence)
                 invalid_chars = residues - _VALID_RESIDUES
                 if invalid_chars:
-                    seq_id = header.split()[0] if header else f"record #{local_id}"
                     invalid_issues.append(
                         (source_file_name, seq_id, "".join(sorted(invalid_chars)))
                     )
@@ -440,12 +511,13 @@ class GenomeLoadStage:
                         original_header=original_header,
                     )
                 )
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError) as exc:
             # UnicodeDecodeError 不是 OSError 子类: 非 UTF-8 文件按单文件失败处理, 不用 errors="replace" 以免静默改写序列 ID。
             logger.warning(
                 "Failed to read genome file (including non-UTF-8 encoding); marked FAILED: genome_id=%s file_path=%s",
                 genome_id, file_path, exc_info=True,
             )
+            emit(GENOME_FAILED, detail=f"cannot read file ({type(exc).__name__}: {exc})")
             return Genome(
                 genome_id=genome_id,
                 file_path=file_path,
@@ -459,6 +531,7 @@ class GenomeLoadStage:
                 "Genome file is empty (no sequences parsed); marked FAILED: genome_id=%s file_path=%s",
                 genome_id, file_path,
             )
+            emit(GENOME_FAILED, detail="no valid sequences parsed")
             return Genome(
                 genome_id=genome_id,
                 file_path=file_path,
@@ -478,6 +551,11 @@ class GenomeLoadStage:
                 "Suspected nucleotide sequences (%d/%d sequences consist only of ACGTUN; "
                 "LINC needs protein sequences): genome_id=%s file_path=%s",
                 n_nucleotide_like, len(genes), genome_id, file_path,
+            )
+            emit(
+                SUSPECTED_NUCLEOTIDE,
+                count=n_nucleotide_like,
+                detail=f"{n_nucleotide_like}/{len(genes)} sequences consist only of ACGTUN; LINC needs protein sequences",
             )
 
         return Genome(
