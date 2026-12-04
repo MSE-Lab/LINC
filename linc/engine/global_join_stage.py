@@ -83,7 +83,7 @@ class GlobalJoinStage:
         self._cleanup_intermediate = cleanup_intermediate
         # 调试出口: 非空时把 cutoff 过滤前的全部原始比对 hit 落盘到该目录, 供离线 RBB 验证使用; 不改变任何算法逻辑。
         self._dump_raw_hits = dump_raw_hits
-        # 新增(接触判据/纳入判据解耦设计方案): 接触判据的 evalue阈值。None = 最宽松(所有 search 返回的 hit
+        # 接触判据的 evalue阈值。None = 最宽松(所有 search 返回的 hit
         # 都算接触)。只用于"打标记"(touching_map), 完全不参与下面的合并(纳入判据)逻辑。
         self._touch_evalue = touch_evalue
         self._touching_map: Dict[str, Set[str]] = defaultdict(set)
@@ -108,7 +108,7 @@ class GlobalJoinStage:
 
         `initial_touching_map`: 历史 `IncrementalResult.touching_map`。传入时, 本次新记录的接触关系会与之合并, 避免 append
         丢失历史基因组的接触记录。历史条目里的簇 id若已在本次或此前的合并中失效(active=False), 会在全部基因组处理完后用"该旧簇的代表基因 -> 现役簇"重映射;
-        只重映射继承来的历史条目, 本次新记录的条目保持原样(范围 A)。省略时行为与原来完全一致。
+        只重映射继承来的历史条目, 本次新记录的条目保持原样(范围 A)。省略时只记录本次的接触关系。
         """
         order = self._order_d_sort(intra_results)
         logger.debug("Order-D processing order: %s", order)
@@ -281,7 +281,7 @@ class GlobalJoinStage:
         self._cur_stats["n_query_genes"] = len(query_genes)
         self._cur_stats["n_hits"] = len(hits)
 
-        # 【新增, 接触判据/纳入判据解耦设计方案】接触判据: 只打标记, 不参与 merge。默认(touch_evalue=None)所有返回 hit 都算接触。方向说明: 本次
+        # 接触判据: 只打标记, 不参与 merge。默认(touch_evalue=None)所有返回 hit 都算接触。方向说明: 本次
         # search 的 query=全局代表、subject=本基因组基因, 故 hit.query_id 是全局代表 -> gene_to_cluster[hit.query_id]
         # 是该簇; 语义是"该簇接触了本基因组"。
         for hit in hits:
@@ -292,7 +292,7 @@ class GlobalJoinStage:
                 self._touching_map[genome.genome_id].add(cluster_id)
                 self._cur_stats["n_hits_touching"] += 1
 
-        # 【现有, 不变】纳入判据: 只有强 hit 参与合并(进而决定 cutoff_ii 成员/代表)
+        # 纳入判据: 只有强 hit 参与合并(进而决定 cutoff_ii 成员/代表)
         hits_by_gene: Dict[str, List[AlignmentResult]] = defaultdict(list)
         for hit in hits:
             if passes_inclusion_cutoff(hit, self._cutoff_i, self._cutoff_c, self._cov_mode):
@@ -357,12 +357,11 @@ class GlobalJoinStage:
         if len(hit_by_cluster) == 1:
             # 路径②: 单簇命中
             (cluster_id, best_hit), = hit_by_cluster.items()
-            # 高置信判定此前只看 identity, 改为 identity >= cutoff_ii 且 coverage >= cutoff_c的双条件判定, 避免 identity
+            # 高置信判定采用 identity >= cutoff_ii 且 coverage >= cutoff_c 的双条件, 避免 identity
             # 高但 coverage 很低的碎片匹配被误判为高置信。注意此处的 hit.coverage 是 AlignmentResult 的 bidirectional
             # property(min(query_cover, subject_cover)), 与 passes_inclusion_cutoff() 中按
             # self._cov_mode 计算的 coverage可能不同(当 cov_mode=1/2 时): 这是有意为之, 高置信判定采用更保守的双向 coverage, 避免在
-            # cov_mode=1/2 下仅因单向 coverage达标就把一个实际上只单向覆盖的碎片匹配误判为高置信(并缓和默认 cutoff_c 由 0.0 改为 0.5
-            # 后的影响)。
+            # cov_mode=1/2 下仅因单向 coverage达标就把一个实际上只单向覆盖的碎片匹配误判为高置信。
             if best_hit.identity >= self._cutoff_ii and best_hit.coverage >= self._cutoff_c:
                 global_lib.add_member_only(cluster_id, rep_gene)
             else:
@@ -381,7 +380,7 @@ class GlobalJoinStage:
 
         # 路径③: 跨簇命中(>=2 簇)
         cluster_ids = list(hit_by_cluster.keys())
-        # 同上, 路径③的高置信判定同样改为 identity >= cutoff_ii 且双向 coverage >= cutoff_c的双条件(hit.coverage 含义同上, 不随
+        # 同上, 路径③的高置信判定同样采用 identity >= cutoff_ii 且双向 coverage >= cutoff_c的双条件(hit.coverage 含义同上, 不随
         # cov_mode 变化)。
         any_cutoff_ii = any(
             hit.identity >= self._cutoff_ii and hit.coverage >= self._cutoff_c

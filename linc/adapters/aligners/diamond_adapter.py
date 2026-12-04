@@ -324,8 +324,8 @@ class DiamondAligner:
         `<index_dir>/search/`), 不自动清理, 与 build_index 的索引一并保留,
         贴合断点续跑/增量添加数据的定位(与 mmseqs_adapter 保持一致)。
 
-        tag 用于区分"同一个 index 被不同阶段/不同来源反复调用"的场景(修复 intra自比对/global join/full模式补边三类调用因共用固定的 `search/`
-        子目录而互相覆盖彼此中间结果的问题): 调用方应传入能唯一标识本次调用性质的 tag(如 "intra_self"/"join"/ "full_from_<genome_id>"),
+        tag 用于区分"同一个 index 被不同阶段/不同来源反复调用"的场景(intra 自比对/global join/full 模式补边三类调用若共用固定的 `search/`
+        子目录, 会互相覆盖彼此的中间结果): 调用方应传入能唯一标识本次调用性质的 tag(如 "intra_self"/"join"/ "full_from_<genome_id>"),
         同一 index_dir 下不同 tag 各自独立保存, 同一 tag 重跑时直接覆盖旧结果(贴合"同一标识覆盖旧结果"的既有语义)。
 
         self_search: 当 query 与 index 对应同一份序列集合时(IntraGenomeStage基因组内自比对)置为 True: 跳过重新写 query.fasta,

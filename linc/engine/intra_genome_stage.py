@@ -17,12 +17,11 @@
          分化)走 multi_representative_clustering, 用贪心覆盖(k-center
          近似)选出多个代表, 数量不超过 max_per_cluster。
 
-       注: v1 STEP2 文档字面写的判断依据是"最大" pairwise identity, 但这在语义上不成立(仅凭一对高相似度成员不能代表整体均质,
-       且会导致贪心覆盖的停止条件永远无法触发), 经确认后改为"最小" pairwise identity 作为判断依据。进一步, 高置信判定("是否已被覆盖/是否整体均质")此前只看
-       identity, 未考虑 coverage, 默认 cutoff_c=0.0(覆盖度过滤关闭)下会把 identity 高但 coverage
-       很低的碎片匹配误判为高置信。修复后统一改为 identity >= cutoff_ii **且** coverage >= cutoff_c 的双条件判定, 与
-       passes_inclusion_cutoff() 的 coverage 判据口径(cutoff_c)保持一致; 同时 --cutoff-c 默认值由 0.0 改为 0.5,
-       使该过滤默认生效。
+       注: 均质判断依据是"最小"而非"最大" pairwise identity(仅凭一对高相似度成员不能代表整体均质,
+       且会导致贪心覆盖的停止条件永远无法触发)。高置信判定("是否已被覆盖/是否整体均质")同时看 identity 与 coverage:
+       identity >= cutoff_ii **且** coverage >= cutoff_c, 避免默认 cutoff_c=0.0(覆盖度过滤关闭)时把 identity 高但 coverage
+       很低的碎片匹配误判为高置信; 该判据与 passes_inclusion_cutoff() 的 coverage 口径(cutoff_c)一致,
+       --cutoff-c 默认值为 0.5, 使该过滤默认生效。
 
 全对全比对复杂度为 O(n^2)(n 为单个基因组的基因数),这是 STEP2 文档强调的
 "必须全量比对、不能增量"的固有开销;代表选取逻辑仅基于已有的相似度矩阵
@@ -51,7 +50,7 @@ from .hit_selection import best_hit_by_pair
 logger = logging.getLogger(__name__)
 
 # 稀疏邻接表: adjacency[a][b] = (identity, coverage), 每对有 hit 的无序基因只存最佳 hit, 双向各存一份; 没有 hit
-# 的成员对不占空间。取代此前以 (a, b) 元组为键的 identity_map/coverage_map 两个大字典。
+# 的成员对不占空间。比以 (a, b) 元组为键的两个大字典更省内存。
 _Adjacency = Dict[str, Dict[str, Tuple[float, float]]]
 
 _NO_HIT: Tuple[float, float] = (0.0, 0.0)
@@ -240,7 +239,7 @@ class IntraGenomeStage:
         """簇是否"整体均质": 簇内任意两个成员都同时满足
         identity >= cutoff_ii 且 coverage >= cutoff_c。
 
-        不能只看 identity。问题16: 只遍历邻接表中实际存在的 hit, 不再枚举全部成员对; 判定结果与逐对枚举完全等价:
+        不能只看 identity。只遍历邻接表中实际存在的 hit, 不再枚举全部成员对; 判定结果与逐对枚举完全等价:
         - 无 hit 的成员对按 (0.0, 0.0) 计。若该默认值本身达标(cutoff_ii<=0 且
           cutoff_c<=0), 则所有成员对(含无 hit 与全部真实 hit, 因 identity/coverage
           恒 >= 0)都必然达标, 簇整体均质, 直接返回 True;
@@ -269,7 +268,7 @@ class IntraGenomeStage:
     def _select_central_representative(members: List[str], adjacency: _Adjacency) -> str:
         """选取与簇内其他成员平均相似度最高的成员作为中心代表。
 
-        问题16: 只累加邻接表中簇内实际存在的 hit。无 hit的成员对原本贡献 0.0, 而 x + 0.0 == x 在浮点下精确成立, 所以只要累加顺序仍是字典序,
+        只累加邻接表中簇内实际存在的 hit。无 hit的成员对原本贡献 0.0, 而 x + 0.0 == x 在浮点下精确成立, 所以只要累加顺序仍是字典序,
         结果与逐对枚举逐位相同, 平局时的取舍也不变。
         """
         member_set = set(members)
@@ -295,7 +294,7 @@ class IntraGenomeStage:
 
         1. 先选 1 个"中心代表"(与簇内其他成员平均相似度最高者)。
         2. 反复选"与已选代表集合的最大相似度最低"的剩余成员作为新代表(这一步仍用 identity 作为贪心多样性的依据), 直到达到 max_per_cluster 个,
-           或剩余成员都已被某代表"覆盖"(覆盖判定改为 identity >= Cutoff-II且 coverage >= Cutoff-C 的双条件)为止。
+           或剩余成员都已被某代表"覆盖"(覆盖判定为 identity >= Cutoff-II且 coverage >= Cutoff-C 的双条件)为止。
         """
         representatives = [
             self._select_central_representative(members, adjacency)
@@ -315,7 +314,7 @@ class IntraGenomeStage:
                         return True
                 return False
 
-            # 修复: 不能先按 identity 贪心选出候选再单独检查该候选是否被覆盖——当多个剩余成员的 identity
+            # 不能先按 identity 贪心选出候选再单独检查该候选是否被覆盖——当多个剩余成员的 identity
             # 并列最低时,先选中的候选可能恰好"被覆盖"(双条件达标)而被提前 break,导致其他 identity 并列但 coverage
             # 不达标、真正"未被覆盖"的成员被遗漏。应先筛出所有"未被覆盖"的剩余成员,只要存在未覆盖成员就必须继续选代表(按 identity
             # 贪心挑其中相似度最低者),全部被覆盖才停止。

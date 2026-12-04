@@ -5,7 +5,7 @@ save/load 方法(而非早期版本里粗粒度的 checkpoint/global_library/ssn
 跑完后可以直接、类型安全地做存取。
 
 持久化存储 + Checkpoint/Resume + --append: 不采用 sqlite, 改用基于文件(pickle)的持久化, 数据统一存放在 `linc_work/
-state/` 下(与现有 `linc_work/mmseqs_db` 等索引目录风格一致)。为支持 `--resume`/`--append` 的核验逻辑, 本接口新增:
+state/` 下(与现有 `linc_work/mmseqs_db` 等索引目录风格一致)。为支持 `--resume`/`--append` 的核验逻辑, 本接口提供:
 - `has_*()` 系列: 精确判断某个 Stage 的产出是否已被持久化保存过(不能仅靠
   `load_*()` 返回空集合/None 来判断, 因为空结果本身也可能是合法产出);
 - `save_input_signature`/`load_input_signature`: 保存/加载本次(或历史) `-i` 参数对应目录下 discover 出的
@@ -108,8 +108,7 @@ class RepositoryPort(Protocol):
         ...
 
     def load_config(self) -> Optional[Dict[str, Any]]:
-        """加载历史保存的算法参数字典, 不存在则返回 None(兼容本次改动之前
-        写入的旧版 state, 此时跳过参数一致性校验并给出 warning)。"""
+        """加载历史保存的算法参数字典, 不存在则返回 None(此时跳过参数一致性校验并给出 warning)。"""
         ...
 
     def commit_state_batch(self, entries: Dict[str, Any]) -> None:

@@ -8,10 +8,9 @@
 以避免为 dataclass/Set 等结构额外编写编解码器。
 
 存储体积优化: 大规模(数百至上千基因组)场景下 `genomes.pkl`/`intra_results.pkl` 体积可能较大(前者存有全部基因序列, 后者存有 IntraGenomeStage
-全对全比对的全部原始结果以供下游免费复用), 为降低磁盘占用, 所有状态文件统一改为 gzip 压缩写入(序列/比对结果等高重复度文本数据压缩比通常可达 3-4 倍),
-不改变任何读取逻辑或数据结构本身。压缩级别固定为 `GZIP_COMPRESS_LEVEL`(默认 3, 低于 gzip 默认的 9): 状态文件在每个 Stage 结束时整体写出,
-级别 9 最慢而体积收益很小, 降低级别可明显缩短大数据集下的落盘耗时, 读取不受级别影响。读取时优先按 gzip 解压, 若文件是本次改动之前写入的旧版非压缩 pickle 文件, 自动回退为直接 pickle 读取,
-保持向后兼容(不强制用户手动迁移已有的 `linc_work/state/`)。
+全对全比对的全部原始结果以供下游免费复用), 为降低磁盘占用, 所有状态文件统一用 gzip 压缩写入(序列/比对结果等高重复度文本数据压缩比通常可达 3-4 倍),
+不改变数据结构本身。压缩级别固定为 `GZIP_COMPRESS_LEVEL`(默认 3, 低于 gzip 默认的 9): 状态文件在每个 Stage 结束时整体写出,
+级别 9 最慢而体积收益很小, 降低级别可明显缩短大数据集下的落盘耗时, 读取不受级别影响。读取时优先按 gzip 解压, 若文件是未压缩的 pickle, 自动回退为直接 pickle 读取。
 
 多文件原子批量提交: `--append`需要一次性更新 genomes/intra_results/join_result/complete_ssn/families/config多个状态文件,
 单个文件的写入虽然原子, 但文件之间没有整体原子性, 中途崩溃会留下"新旧混杂"的 state(例如 genomes 已含新基因组, intra/join 仍是旧的, 之后--resume
@@ -83,10 +82,7 @@ class FileRepository:
 
     # schema 版本控制: 每次给任意持久化 dataclass(GenomeIntraResult/IncrementalResult/CompleteSSN
     # 等)新增/删除/改变语义的字段时, 必须手动递增此常量。`_save()` 会把该版本号与实际数据一并写入每个 pickle 文件; `_load()` 读取时校验版本号, 不匹配则抛出
-    # `SchemaVersionMismatchError`, 而不是让程序在下游某个随机位置因缺字段抛出语义不清的 `AttributeError`。 递增至2: "方案B"改动中
-    # Genome 新增 source_file_name 字段、Gene 新增 original_header 字段, 且 genome_id的语义从"文件名
-    # stem"变为"内部短编号(G00001...)", 属于本注释所述"新增字段"与"改变语义"两种触发条件, 故递增版本号。 递增至3(接触判据/纳入判据解耦设计方案):
-    # IncrementalResult新增 touching_map 字段, 命中"新增字段"触发条件, 故递增版本号。
+    # `SchemaVersionMismatchError`, 而不是让程序在下游某个随机位置因缺字段抛出语义不清的 `AttributeError`。
     SCHEMA_VERSION = 3
 
     # 状态文件 gzip 压缩级别(1-9): 3 在速度与体积之间折中, 比 gzip 默认的 9 快数倍, 文件只略大。只影响写入, 读取不受影响, 不改变数据内容。
@@ -301,7 +297,7 @@ class FileRepository:
         """读取并反序列化 `key` 对应的状态文件; 文件不存在返回 None。
 
         - 先按 gzip+pickle(当前格式)读取;
-        - 若不是 gzip(`gzip.BadGzipFile`), 视为引入 gzip 之前写入的旧版非压缩
+        - 若不是 gzip(`gzip.BadGzipFile`), 视为未压缩的
           pickle, 回退按原始 pickle 读取, 不算损坏;
         - 其余任何反序列化失败(包括回退读取失败)一律视为损坏, 抛
           `StateCorruptedError`;
@@ -324,11 +320,10 @@ class FileRepository:
     def _unwrap_schema(self, raw: Any, path: str) -> Any:
         """校验并剥离 schema 版本标记。
 
-        - 带有 `__schema_version__` 标记(本次改动之后写入的新格式): 版本号
+        - 带有 `__schema_version__` 标记(新格式): 版本号
           必须与当前 `SCHEMA_VERSION` 一致, 否则抛出 `SchemaVersionMismatchError`。
-        - 不带标记(本次改动之前写入的旧版文件, 无版本概念): 向后兼容, 仅打印
-          warning 并原样返回数据, 不报错(与 `input_signature` 旧格式兼容的
-          处理原则一致)。
+        - 不带标记(无版本概念的旧文件): 向后兼容, 仅打印
+          warning 并原样返回数据, 不报错。
         """
         if isinstance(raw, dict) and "__schema_version__" in raw and "payload" in raw:
             version = raw["__schema_version__"]

@@ -1,9 +1,9 @@
 """同一对无序基因多条 hit 的统一取舍规则。
 
-同一对基因 A/B 可能同时有 A->B 与 B->A 两条 hit, 且数值不对称。此前 IntraGenomeStage(后写覆盖)、 SSNBuilderStage(`setdefault`
-先写为准)、collapse(只比 identity)三处取法各异, 导致同一对基因在不同环节用到不同的 hit。现统一为: 每对无序基因只取一条"最佳 hit", 比较顺序:
+同一对基因 A/B 可能同时有 A->B 与 B->A 两条 hit, 且数值不对称。若各环节取法不一(后写覆盖、`setdefault` 先写为准、只比 identity), 同一对基因会在不同环节用到不同的 hit。
+因此统一为: 每对无序基因只取一条"最佳 hit", 比较顺序:
 
-    1. identity 较大者优先(与 collapse.py 原口径一致);
+    1. identity 较大者优先(与 collapse.py 口径一致);
     2. identity 相同, coverage(`AlignmentResult.coverage`, 双向取小)较大者优先;
     3. 仍相同, bitscore 较大者优先;
     4. 仍相同, `(query_id, subject_id)` 字典序较小者优先, 保证完全确定,

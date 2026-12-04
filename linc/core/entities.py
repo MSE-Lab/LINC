@@ -256,7 +256,7 @@ class GlobalRepresentativeLibrary:
     gene_to_cluster: Dict[str, str] = field(default_factory=dict)  # 代表基因id -> cluster_id
     _genes_by_id: Dict[str, "Gene"] = field(default_factory=dict, repr=False)
     # cluster_id -> Cluster 的索引, 与 self.clusters 保持同步(新增簇时一并写入), 使 get_cluster 从 O(n) 线性扫描降为 O(1)
-    # 字典查找(修复低危1, global_join_stage._decide_and_apply 对每个命中都会调用一次 get_cluster, 大样本下原实现会退化为 O(命中数 ×
+    # 字典查找(global_join_stage._decide_and_apply 对每个命中都会调用一次 get_cluster, 线性扫描在大样本下会退化为 O(命中数 ×
     # 簇数))。
     _cluster_index: Dict[str, Cluster] = field(default_factory=dict, repr=False)
 
@@ -366,7 +366,7 @@ class IncrementalResult:
     n_clusters_final: int = 0
     n_representatives_final: int = 0
     cluster_counter: int = 0
-    # 新增(接触判据/纳入判据解耦设计方案): 接触关系映射。 key = target 基因组 id, value = "接触了该基因组"的全局簇 id 集合。 GlobalJoinStage
+    # 接触关系映射。 key = target 基因组 id, value = "接触了该基因组"的全局簇 id 集合。 GlobalJoinStage
     # 按宽松的接触判据(evalue)记录, SSNBuilderStage full补边据此决定"哪些簇的成员需要被搜", 与"合并(纳入判据)"解耦。
     touching_map: Dict[str, Set[str]] = field(default_factory=dict)
 

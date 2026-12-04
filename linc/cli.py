@@ -232,8 +232,8 @@ def _build_gene_id_to_original(genomes: dict) -> dict:
     """构建 gene_id -> 原始序列 ID 的映射, 用于将 Orthogroups.txt 中的内部
     gene_id("{genome_id}|{local_id}")回填为用户可识别的原始 ID (原始 ID 不再因内部重编码而丢失)。
 
-    original_header 的全局唯一性(基因组内与跨基因组)已由 GenomeLoadStage 在加载阶段强制校验(重复即中断, 取代此前的 "#N"消歧), 因此这里直接取
-    original_header, 与 gene_genome.tsv、linc pan的口径天然一致。若 original_header 缺失(旧版 state 或解析异常), 回退使用内部
+    original_header 的全局唯一性(基因组内与跨基因组)已由 GenomeLoadStage 在加载阶段强制校验(重复即中断), 因此这里直接取
+    original_header, 与 gene_genome.tsv、linc pan的口径天然一致。若 original_header 缺失(state 缺失该字段或解析异常), 回退使用内部
     gene_id 本身, 避免丢失成员。
     """
     mapping: dict = {}
@@ -846,7 +846,7 @@ def run(
 
     genome_files = discover_fasta_files(input_dir)
     if not genome_files:
-        # 空输入目录此前只打 warning后继续执行整个 pipeline, 最终产出空的 Orthogroups.txt, 容易让用户误以为流程正常完成; 改为直接报错退出。
+        # 空输入目录直接报错退出: 否则会继续执行整个 pipeline 并产出空的 Orthogroups.txt, 容易让用户误以为流程正常完成。
         _exit_with_error(f"No FASTA files (*.fasta/*.fa/*.faa) found in the input directory: {input_dir}")
 
     # 并发跑同一 -o 目录会互相破坏中间文件/state(search()里的rmtree+重建、FileRepository._save()的.tmp+os.replace均无并发保护)。
@@ -974,7 +974,7 @@ def run(
             if append_dir is not None:
                 new_genome_files = discover_fasta_files(append_dir)
                 if not new_genome_files:
-                    # -a/--append 指向空目录(或目录内无受支持的FASTA文件)时, 此前会"成功"退出但实际未追加任何内容, 容易让用户误以为追加生效; 改为报错。
+                    # -a/--append 指向空目录(或目录内无受支持的FASTA文件)时报错退出: 否则会"成功"退出但实际未追加任何内容, 容易让用户误以为追加生效。
                     _exit_with_error(
                         f"No FASTA files (*.fasta/*.fa/*.faa) found in the -a/--append "
                         f"directory: {append_dir}"

@@ -13,7 +13,7 @@
        foo.faa), 则视为无法自行消歧的歧义, 直接抛出 GenomeIdConflictError
        中断整个流程, 要求用户手动解决目录中的文件冲突后重新运行。
     4. 序列 ID(header 第一个空白前的 token)必须在基因组内、跨基因组(含 --append时与历史基因组)全局唯一, 且不允许空 header; 否则抛出
-       DuplicateSequenceIdError 中断整个流程(取代原先基因组内重复仅 warning + 回填时加 #序号 消歧的做法)。
+       DuplicateSequenceIdError 中断整个流程。
     5. 序列内容规范化与校验: 无损规范化(转大写、去序列行内部空白、去末尾一个 '*'), 并汇总 warning; 规范化后仍含字母表(20 种标准氨基酸 +
        BZJXUO)之外的字符(含序列中间的 '*')则抛出 InvalidSequenceError 中断; 某基因组超过 90% 的序列只由 ACGTUN 组成时仅 warning
        "疑似核酸序列"; 非 UTF-8 文件按单文件失败处理(标记 FAILED)。
@@ -205,7 +205,7 @@ def _parse_fasta(
       记录 warning 后跳过该记录, 不产出 length=0 的空序列。
 
     on_event: 可选回调 `(category, item, count)`, 用于把上述两类被丢弃的情况上报给数据质量报告; 空序列记录每条上报一次(item 为
-    header 第一个空白前的 token), 首个 ">" 之前的游离序列行在文件解析完后汇总上报一次(count 为行数)。不传时行为与此前完全一致。
+    header 第一个空白前的 token), 首个 ">" 之前的游离序列行在文件解析完后汇总上报一次(count 为行数)。不传时不上报。
     """
     header: str = ""
     seen_header: bool = False
@@ -287,8 +287,8 @@ class GenomeLoadStage:
         全部基因组解析完成后, 校验 original_header 在基因组内、跨基因组(含 `existing_genomes` 中的历史基因组)均唯一且非空, 否则抛出
         DuplicateSequenceIdError。
 
-        `existing_genomes`(`--append` 设计, 为配合 genome_id 短编号化改为传入完整的历史 genomes 字典): 若传入,
-        表示历史(此前已完整运行过)的 genome_id -> Genome 映射。本次用于: ①按历史 `source_file_name` 检测新文件是否与历史重名(无法自行消歧的歧义,
+        `existing_genomes`(`--append` 用, 完整的历史 genomes 字典): 若传入,
+        表示历史(已完整运行过)的 genome_id -> Genome 映射。本次用于: ①按历史 `source_file_name` 检测新文件是否与历史重名(无法自行消歧的歧义,
         直接中断,与本次新文件之间互相重名的处理方式一致); 状态为 FAILED 的历史基因组不参与该检测(它没有产出任何结果, 用户修好文件后应能用同名文件重新追加,
         新文件会被分配新的 genome_id); ②新 genome_id 的编号从历史最大编号(含 FAILED 的)之后接续分配, 保证不与历史 genome_id 冲突、且历史已分配的
         genome_id 保持不变。

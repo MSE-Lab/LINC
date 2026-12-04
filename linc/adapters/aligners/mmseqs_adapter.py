@@ -67,8 +67,8 @@ class MMseqsConfig:
     sensitivity: float = 4.5
     evalue: float = 1e-5
     threads: int = 0  # 0 = mmseqs 自动检测
-    # build_index 持久化索引的存放目录, 运行期间不自动清理, 贴合 LINC 断点续跑/增量添加数据的定位。无默认值: 之前的相对路径默认值会让直接使用 Python API
-    # 的调用在 cwd 下悄悄生成 `output/linc_work/`、与 `-o` 脱钩, 因此改为必须显式指定; 为 None 时调用 build_index 会抛
+    # build_index 持久化索引的存放目录, 运行期间不自动清理, 贴合 LINC 断点续跑/增量添加数据的定位。无默认值: 相对路径默认值会让直接使用 Python API
+    # 的调用在 cwd 下悄悄生成 `output/linc_work/`、与 `-o` 脱钩, 因此必须显式指定; 为 None 时调用 build_index 会抛
     # ValueError。一次性比对(align_all_vs_all/align_query_vs_subject)走临时目录, 不受影响。
     work_dir: Optional[str] = None
     # mmseqs search/easy-search 的 --max-seqs 默认值均为 300, 会静默截断单个 query 的命中数, 违背 STEP2/STEP5
@@ -313,8 +313,8 @@ class MMseqsAligner:
         比对的中间文件(query.fasta/result.tsv 等)持久化保存在 index 所在的工作目录下(`<index_dir>/search_<tag>/`, tag
         省略时回退为 `<index_dir>/search/`), 不自动清理, 与 build_index 的索引一并保留, 贴合断点续跑/增量添加数据的定位。
 
-        tag 用于区分"同一个 index 被不同阶段/不同来源反复调用"的场景(修复 intra自比对/global join/full模式补边三类调用因共用固定的 `search/`
-        子目录而互相覆盖彼此中间结果的问题): 调用方应传入能唯一标识本次调用性质的 tag(如 "intra_self"/"join"/ "full_from_<genome_id>"),
+        tag 用于区分"同一个 index 被不同阶段/不同来源反复调用"的场景(intra 自比对/global join/full 模式补边三类调用若共用固定的 `search/`
+        子目录, 会互相覆盖彼此的中间结果): 调用方应传入能唯一标识本次调用性质的 tag(如 "intra_self"/"join"/ "full_from_<genome_id>"),
         同一 index_dir 下不同 tag 各自独立保存, 同一 tag 重跑时直接覆盖旧结果(贴合"同一标识覆盖旧结果"的既有语义)。
 
         self_search: 当 query 与 index 对应同一份序列集合时(IntraGenomeStage基因组内自比对)置为 True: 跳过为 query 重新写 fasta

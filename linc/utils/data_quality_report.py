@@ -1,6 +1,6 @@
 """数据质量报告 `data_quality_report.tsv`(长表, 一行一个事件)。
 
-记录"被安全处理、但用户事后可能想核查"的情况, 这些情况原先只出现在 WARNING 日志里。只放纯函数和小数据结构, 不依赖流水线其它模块:
+记录"被安全处理、但用户事后可能想核查"的情况, 这些情况若只写日志, 事后很难核查。只放纯函数和小数据结构, 不依赖流水线其它模块:
 - `QualityEvent`: 一个事件(stage/category/genome/item/count/detail);
 - `QualityEventCollector`: 供 Stage 收集事件。逐序列类别(item 非空)每个 (stage, category, genome_id) 最多保留前
   `MAX_ITEMS_PER_GROUP` 条明细, 超出的合并成一行汇总, 避免坏数据很多时文件膨胀;

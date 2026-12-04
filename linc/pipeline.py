@@ -90,13 +90,13 @@ class PipelineConfig:
     # 传给 mcl 的 `-te` 线程数(合并为全图一次mcl调用后, 通过 mcl 自身多线程利用多核); 0 表示不显式指定。纯性能参数, 不影响算法结果, 已在
     # `_check_config_consistency` 中排除, 不参与 resume/append 的参数一致性校验(修改线程数不应触发强制重算)。
     threads: int = 0
-    # 新增: 搜索阶段(mmseqs/diamond)的 evalue 阈值, 即 aligner 的 -e 参数, 决定"哪些 hit 会被搜出来"。语义参数, 影响结果,
+    # 搜索阶段(mmseqs/diamond)的 evalue 阈值, 即 aligner 的 -e 参数, 决定"哪些 hit 会被搜出来"。语义参数, 影响结果,
     # 纳入一致性校验(不加进 non_semantic_fields)。
     search_evalue: float = 1e-5
     # 调试出口: 非空时, GlobalJoinStage/SSNBuilderStage会把 cutoff 过滤之前的全部原始比对 hit(含低 identity 的)落盘到该目录, 供离线
     # RBB 等验证脚本使用。纯调试参数, 不改变任何算法逻辑, 不影响结果, 已加入 non_semantic_fields, 不参与 resume/append 的参数一致性校验。
     dump_raw_hits: Optional[str] = None
-    # 新增(接触判据/纳入判据解耦设计方案): 接触判据的 evalue阈值。None = 最宽松(所有 search 返回的 hit 都算接触, 即 evalue <= 搜索阈值);
+    # 接触判据的 evalue阈值。None = 最宽松(所有 search 返回的 hit 都算接触, 即 evalue <= 搜索阈值);
     # 设为更小值(如 1e-10)可收紧"接触"、减少 full 补边的搜索量(性能旋钮)。语义参数, 影响结果, 纳入一致性校验(不加进 non_semantic_fields)。
     touch_evalue: Optional[float] = None
     # 折叠式家族聚类: collapsed(默认)=高相似(>=cutoff_ii)成员折叠到代表上, 仅在代表图上 MCL 后再展开;
@@ -222,9 +222,8 @@ class Pipeline:
     def _check_config_consistency(self, force: bool, action: str) -> bool:
         """校验本次算法参数(`self._config`)与历史持久化的参数是否一致。
 
-        历史 state 不存在 `config.pkl`(本次改动之前写入的旧版 state)时,
-        视为"无法校验", 只打印 warning 并放行(与 `input_signature` 旧格式
-        兼容处理的既有原则一致), 不阻断 resume/append, 返回 `False`
+        历史 state 不存在 `config.pkl`(旧 state)时,
+        视为"无法校验", 只打印 warning 并放行, 不阻断 resume/append, 返回 `False`
         (不视为"发生了不一致", 不触发调用方的强制重算逻辑)。
 
         返回值 `mismatched: bool` 表示"本次是否检测到参数不一致(无论是否
@@ -492,7 +491,7 @@ class Pipeline:
             )
             self._repository.save_families(families)
 
-        # (挪到末尾): 持久化本次运行使用的全部算法参数, 供后续 --resume/--append 校验一致性。必须等全部 Stage 产出都已成功落盘之后才保存, 否则一旦中途崩溃,
+        # 持久化本次运行使用的全部算法参数, 供后续 --resume/--append 校验一致性。必须等全部 Stage 产出都已成功落盘之后才保存, 否则一旦中途崩溃,
         # config.pkl 会被"提前"更新为本次参数, 而部分 Stage 产出仍是旧参数(甚至是上一次运行遗留)的残留文件, 导致下次 resume
         # 时一致性校验对比的是"已经被更新过的历史 config", 无法察觉这个不一致。
         self._repository.save_config(asdict(self._config))
@@ -587,7 +586,7 @@ class Pipeline:
         else:
             families = repo.load_families()
 
-        # (挪到末尾): 待全部 Stage 产出都已成功落盘(或确认复用历史缓存无误)后才保存本次参数, 避免中途崩溃导致 config.pkl 与实际落盘的 Stage 结果不一致。
+        # 待全部 Stage 产出都已成功落盘(或确认复用历史缓存无误)后才保存本次参数, 避免中途崩溃导致 config.pkl 与实际落盘的 Stage 结果不一致。
         repo.save_config(asdict(self._config))
 
         return PipelineResult(
@@ -704,7 +703,7 @@ class Pipeline:
         # 注意: `-i` 对应的 input_signature 不随 append 变化(`-i` 始终代表历史基础数据集, 只有 `-a` 每次追加的新目录才变化), 因此这里不更新
         # input_signature, 只更新实际的 Stage 产出。
         # 五个 Stage 产出与 config 并入同一次两阶段原子提交, 中途崩溃时要么整批生效、要么整批不生效(下次启动由 recover_pending_commit()
-        # 前滚或清理), 不会出现 genomes 已含新基因组而 intra/join 仍是旧的混杂状态。config 同生共死, 取代原先"config 最后单独保存"的做法。
+        # 前滚或清理), 不会出现 genomes 已含新基因组而 intra/join 仍是旧的混杂状态。config 同生共死。
         repo.commit_state_batch(
             {
                 "genomes": merged_genomes,
