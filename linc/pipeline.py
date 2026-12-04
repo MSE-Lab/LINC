@@ -608,6 +608,13 @@ class Pipeline:
                 )
             # 历史 join_result 的 touching_map 接续传入, GlobalJoinStage 会与新基因组的接触记录合并, 并把已被合并失效的历史簇 id
             # 重映射到现役簇(只处理历史条目), 避免 append 后历史基因组的"接触放宽"丢失。--force 重算分支是从头全量运行, 无需传入。
+            # GlobalJoinStage 只按本次传入的基因组排出 processing_order, 这里接续历史顺序(历史基因组先处理、新基因组后处理),
+            # 使保存的 processing_order 覆盖全部基因组, genome_report.tsv 的 processing_rank/families_first_seen 才完整。
+            historical_order = list(historical_join.processing_order)
+            historical_order_set = set(historical_order)
+            join_result.processing_order = historical_order + [
+                gid for gid in join_result.processing_order if gid not in historical_order_set
+            ]
         stage_seconds["intra"] = round(intra_seconds, 3)
 
         with _timed(stage_seconds, "ssn"):

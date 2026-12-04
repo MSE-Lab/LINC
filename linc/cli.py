@@ -46,6 +46,7 @@ from .adapters.storage.file_repo import FileRepository, StateCorruptedError
 from .ports.aligner_port import AlignerPort
 from .ports.clustering_port import ClusteringPort
 from .pipeline import ConfigMismatchError, IndexMissingError, Pipeline, PipelineConfig
+from .utils.genome_report import GENOME_REPORT_FILENAME, build_genome_report, write_genome_report
 from .utils.lock import PipelineLockedError, acquire_pipeline_lock
 from .utils.manifest import (
     append_run_record,
@@ -460,6 +461,24 @@ def _write_run_manifest(
         return None
 
 
+def _write_genome_report(result, output_dir: str) -> Optional[str]:
+    """写出 `<output_dir>/genome_report.tsv`(每个基因组一行), 返回文件路径。
+
+    报告只是结果概览, 任何失败都只打 warning 并返回 None, 不让已经成功的运行失败。
+    """
+    try:
+        rows = build_genome_report(
+            result.genomes,
+            result.intra_results,
+            result.families,
+            result.join_result.processing_order,
+        )
+        return write_genome_report(rows, os.path.join(output_dir, GENOME_REPORT_FILENAME))
+    except Exception as exc:
+        logger.warning("Could not write the genome report (%s); the run itself is unaffected", exc)
+        return None
+
+
 def _write_outputs_and_print_summary(
     result,
     *,
@@ -504,6 +523,8 @@ def _write_outputs_and_print_summary(
     gene_genome_path = os.path.join(output_dir, "gene_genome.tsv")
     _write_gene_genome_tsv(result.genomes, gene_genome_path)
 
+    genome_report_path = _write_genome_report(result, output_dir)
+
     manifest_path: Optional[str] = None
     if manifest_callback is not None:
         manifest_path = manifest_callback(
@@ -537,7 +558,10 @@ def _write_outputs_and_print_summary(
         f"(edge completion: {edge_completion_mode})"
     )
     typer.echo(f"Families: {family_summary['n_families']} orthogroups")
-    outputs = [orthogroups_path, gene_genome_path, os.path.join(output_dir, "*_summary.json")]
+    outputs = [orthogroups_path, gene_genome_path]
+    if genome_report_path is not None:
+        outputs.append(genome_report_path)
+    outputs.append(os.path.join(output_dir, "*_summary.json"))
     if manifest_path is not None:
         outputs.append(manifest_path)
     typer.echo(f"Outputs: {', '.join(outputs)}")

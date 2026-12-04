@@ -1486,3 +1486,72 @@ def test_fresh_run_discards_a_stale_manifest(tmp_path):
 
     assert result.exit_code == 0
     assert [r["mode"] for r in _read_manifest(output_dir)["runs"]] == ["run"]
+
+
+# ---------------------------------------------------------------- genome_report.tsv(每个基因组的质量与贡献报告)
+
+
+def _read_genome_report(output_dir) -> list:
+    lines = (output_dir / "genome_report.tsv").read_text(encoding="utf-8").splitlines()
+    header = lines[0].split("\t")
+    return [dict(zip(header, line.split("\t"))) for line in lines[1:]]
+
+
+def test_run_writes_genome_report_and_lists_it_in_outputs_line(tmp_path):
+    from linc.utils.genome_report import COLUMNS
+
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    header = (output_dir / "genome_report.tsv").read_text(encoding="utf-8").splitlines()[0]
+    assert header.split("\t") == COLUMNS
+    rows = _read_genome_report(output_dir)
+    assert len(rows) == 1
+    assert rows[0]["genome_id"] == "G00001"
+    assert rows[0]["genome_name"] == "genome01"
+    assert rows[0]["status"] == "loaded"
+    assert rows[0]["n_genes"] == "2"
+    assert rows[0]["processing_rank"] == "1"
+    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
+    assert "genome_report.tsv" in outputs_line
+    assert not (output_dir / "genome_report.tsv.tmp").exists()
+
+
+def test_append_rewrites_genome_report_with_new_genome(tmp_path):
+    input_dir = _make_manifest_inputs(tmp_path)
+    append_dir = tmp_path / "batch2"
+    append_dir.mkdir()
+    _write_fasta(str(append_dir / "genome02.faa"), [("h1", "MKV")])
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+    assert len(_read_genome_report(output_dir)) == 1
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-a", str(append_dir), "-o", str(output_dir)]
+    )
+
+    assert result.exit_code == 0
+    rows = _read_genome_report(output_dir)
+    assert [row["genome_name"] for row in rows] == ["genome01", "genome02"]
+    assert {row["processing_rank"] for row in rows} == {"1", "2"}
+
+
+def test_genome_report_write_failure_only_warns_and_does_not_fail_the_run(tmp_path, monkeypatch):
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    def _boom(rows, path):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli_module, "write_genome_report", _boom)
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    assert (output_dir / "Orthogroups.txt").exists()
+    assert not (output_dir / "genome_report.tsv").exists()
+    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
+    assert "genome_report.tsv" not in outputs_line

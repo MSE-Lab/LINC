@@ -120,6 +120,31 @@ def test_append_merges_new_genome_into_existing_result(tmp_path):
     assert appended.join_result.cluster_counter >= first.join_result.cluster_counter
 
 
+def test_append_keeps_historical_processing_order_before_new_genomes(tmp_path):
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    file_a = input_dir / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+
+    repo = FileRepository(str(tmp_path / "state"))
+    first = _make_pipeline(repo).run([str(file_a)])
+    historical_order = list(first.join_result.processing_order)
+    assert len(historical_order) == 1
+
+    append_dir = tmp_path / "append"
+    append_dir.mkdir()
+    file_b = append_dir / "gB.faa"
+    _write_fasta(str(file_b), [("y", "MKL")])
+    appended = _make_pipeline(repo).append([str(file_b)])
+
+    new_ids = [gid for gid in appended.genomes if gid not in historical_order]
+    assert len(new_ids) == 1
+    expected = historical_order + new_ids
+    assert appended.join_result.processing_order == expected
+    # 落盘的 join_result 同样包含完整顺序(不只是返回值)。
+    assert FileRepository(str(tmp_path / "state")).load_join_result().processing_order == expected
+
+
 class _CrashAfterFirstRenameRepository(FileRepository):
     """模拟 append 落盘到一半崩溃: 批量提交
     达成提交点后, 只让第一个键(genomes)改名生效就抛异常。"""
