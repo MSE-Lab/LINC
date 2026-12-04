@@ -32,7 +32,8 @@ JOIN_COLUMNS = (
     "join_n_hits_touching",
     "join_n_hits_pass",
     "join_n_new_clusters",
-    "join_n_merged_clusters",
+    "join_n_merge_events",
+    "join_n_clusters_absorbed",
 )
 COLUMNS = ("genome_id", "genome_name") + INTRA_COLUMNS + JOIN_COLUMNS
 

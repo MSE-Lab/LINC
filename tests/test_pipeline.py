@@ -868,7 +868,7 @@ _INTRA_STAT_KEYS = {
 }
 _JOIN_STAT_KEYS = {
     "seconds", "n_query_genes", "n_hits", "n_hits_touching", "n_hits_pass",
-    "n_new_clusters", "n_merged_clusters",
+    "n_new_clusters", "n_merge_events", "n_clusters_absorbed",
 }
 
 

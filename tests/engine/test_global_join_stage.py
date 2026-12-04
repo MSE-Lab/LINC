@@ -635,7 +635,8 @@ def test_genome_stats_first_genome_creates_cluster_without_searching():
     assert stats["n_hits_touching"] == 0
     assert stats["n_hits_pass"] == 0
     assert stats["n_new_clusters"] == 1
-    assert stats["n_merged_clusters"] == 0
+    assert stats["n_merge_events"] == 0
+    assert stats["n_clusters_absorbed"] == 0
     assert isinstance(stats["seconds"], float)
     assert stats["seconds"] >= 0.0
 
@@ -660,7 +661,8 @@ def test_genome_stats_high_confidence_hit_joins_existing_cluster():
     assert second["n_hits_pass"] >= 1
     # 高置信并入已有簇: 既不新建簇也不合并。
     assert second["n_new_clusters"] == 0
-    assert second["n_merged_clusters"] == 0
+    assert second["n_merge_events"] == 0
+    assert second["n_clusters_absorbed"] == 0
     assert result.n_clusters_final == 1
 
 
@@ -675,7 +677,69 @@ def test_genome_stats_genome_without_local_representatives_has_zero_counts():
     assert stats["n_query_genes"] == 0
     assert stats["n_hits"] == 0
     assert stats["n_new_clusters"] == 0
-    assert stats["n_merged_clusters"] == 0
+    assert stats["n_merge_events"] == 0
+    assert stats["n_clusters_absorbed"] == 0
+
+
+def test_genome_stats_merge_absorbing_two_clusters_counts_one_event_and_two_absorbed():
+    # g1、g2 长度悬殊, 默认规则下互不相似, 各自成簇; g3 同时命中两簇 -> 1 次合并事件, 吸收 2 个旧簇。
+    a = _gene("g1", 1, length=10)
+    b = _gene("g2", 1, length=1000)
+    c = _gene("g3", 1, length=50)
+    genome_a, intra_a = _make_genome_and_intra("g1", [a], [a.gene_id])
+    genome_b, intra_b = _make_genome_and_intra("g2", [b], [b.gene_id])
+    genome_c, intra_c = _make_genome_and_intra("g3", [c], [c.gene_id])
+    aligner = MockAligner()
+    aligner.set_result(a.gene_id, c.gene_id, _result(a, c, 0.95))
+    aligner.set_result(b.gene_id, c.gene_id, _result(b, c, 0.95))
+
+    stage = _stage(aligner, cutoff_i=0.5, cutoff_ii=0.8)
+    result = stage.run(
+        {"g1": genome_a, "g2": genome_b, "g3": genome_c},
+        {"g1": intra_a, "g2": intra_b, "g3": intra_c},
+    )
+
+    assert result.processing_order == ["g1", "g2", "g3"]
+    assert stage.genome_stats["g1"]["n_new_clusters"] == 1
+    assert stage.genome_stats["g2"]["n_new_clusters"] == 1
+    third = stage.genome_stats["g3"]
+    assert third["n_new_clusters"] == 0
+    assert third["n_merge_events"] == 1
+    assert third["n_clusters_absorbed"] == 2
+    assert result.n_clusters_final == 1
+
+
+def test_genome_stats_merge_absorbing_three_clusters_explains_net_cluster_loss():
+    # 长度 10/100/1000 两两比值 < cutoff_i=0.5, g1~g3 各自成簇; g4 同时命中三簇 -> 1 次事件吸收 3 个旧簇。
+    # 净簇数 = 新建簇数 - (吸收簇数 - 合并事件数) = 3 - (3 - 1) = 1, 可由统计列直接对上。
+    genes = [
+        _gene("g1", 1, length=10),
+        _gene("g2", 1, length=100),
+        _gene("g3", 1, length=1000),
+    ]
+    d = _gene("g4", 1, length=300)
+    genomes = {}
+    intras = {}
+    aligner = MockAligner()
+    for gene in genes:
+        genomes[gene.genome_id], intras[gene.genome_id] = _make_genome_and_intra(
+            gene.genome_id, [gene], [gene.gene_id]
+        )
+        aligner.set_result(gene.gene_id, d.gene_id, _result(gene, d, 0.95))
+    genomes["g4"], intras["g4"] = _make_genome_and_intra("g4", [d], [d.gene_id])
+
+    stage = _stage(aligner, cutoff_i=0.5, cutoff_ii=0.8)
+    result = stage.run(genomes, intras)
+
+    assert result.processing_order == ["g1", "g2", "g3", "g4"]
+    fourth = stage.genome_stats["g4"]
+    assert fourth["n_merge_events"] == 1
+    assert fourth["n_clusters_absorbed"] == 3
+    total_new = sum(s["n_new_clusters"] for s in stage.genome_stats.values())
+    total_events = sum(s["n_merge_events"] for s in stage.genome_stats.values())
+    total_absorbed = sum(s["n_clusters_absorbed"] for s in stage.genome_stats.values())
+    assert total_new == 3
+    assert result.n_clusters_final == total_new - (total_absorbed - total_events) == 1
 
 
 def test_genome_stats_are_reset_at_the_start_of_every_run():

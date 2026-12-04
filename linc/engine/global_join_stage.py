@@ -145,7 +145,8 @@ class GlobalJoinStage:
                 "n_hits_touching": self._cur_stats.get("n_hits_touching", 0),
                 "n_hits_pass": self._cur_stats.get("n_hits_pass", 0),
                 "n_new_clusters": self._cur_stats.get("n_new_clusters", 0),
-                "n_merged_clusters": self._cur_stats.get("n_merged_clusters", 0),
+                "n_merge_events": self._cur_stats.get("n_merge_events", 0),
+                "n_clusters_absorbed": self._cur_stats.get("n_clusters_absorbed", 0),
             }
             logger.info(
                 "Join [%d/%d] %s: %d clusters, %d representatives",
@@ -387,7 +388,10 @@ class GlobalJoinStage:
             for hit in hit_by_cluster.values()
         )
         merged_id = self._new_cluster_id()
-        self._cur_stats["n_merged_clusters"] += 1
+        # 每次跨簇命中记 1 次合并事件; 一次事件可吸收 >=2 个旧簇, 因此另记吸收的旧簇总数。
+        # 净簇数变化 = n_new_clusters - (n_clusters_absorbed - n_merge_events)。
+        self._cur_stats["n_merge_events"] += 1
+        self._cur_stats["n_clusters_absorbed"] += len(cluster_ids)
         if any_cutoff_ii:
             global_lib.merge_clusters(cluster_ids, merged_id)
             global_lib.add_member_only(merged_id, rep_gene)

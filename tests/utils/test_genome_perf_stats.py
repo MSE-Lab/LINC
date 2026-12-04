@@ -33,7 +33,8 @@ _JOIN_ROW = {
     "n_hits_touching": 6,
     "n_hits_pass": 5,
     "n_new_clusters": 1,
-    "n_merged_clusters": 0,
+    "n_merge_events": 0,
+    "n_clusters_absorbed": 0,
 }
 
 
@@ -66,7 +67,8 @@ def test_build_rows_fills_intra_and_join_columns_and_rank():
         "join_n_hits_touching": "6",
         "join_n_hits_pass": "5",
         "join_n_new_clusters": "1",
-        "join_n_merged_clusters": "0",
+        "join_n_merge_events": "0",
+        "join_n_clusters_absorbed": "0",
         "join_rank": "1",
     }
 
