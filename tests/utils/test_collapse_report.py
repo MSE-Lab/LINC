@@ -149,3 +149,21 @@ def test_write_overwrites_existing_file(tmp_path):
 
     with open(path, encoding="utf-8") as fh:
         assert "stale" not in fh.read()
+
+
+def test_write_collapse_map_cleans_temporary_file_when_replace_fails(tmp_path, monkeypatch):
+    path = str(tmp_path / COLLAPSE_MAP_FILENAME)
+
+    def _boom(src, dst):
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(os, "replace", _boom)
+
+    try:
+        write_collapse_map([], path)
+    except OSError as exc:
+        assert "simulated replace failure" in str(exc)
+    else:
+        raise AssertionError("expected OSError to propagate")
+
+    assert os.listdir(tmp_path) == []

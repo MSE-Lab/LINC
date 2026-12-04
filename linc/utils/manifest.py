@@ -145,10 +145,16 @@ def load_manifest(path: str) -> dict:
 def write_manifest_atomic(path: str, data: dict) -> None:
     """先写 `.tmp` 再 `os.replace`, 不加 fsync(运行元数据不是恢复所需状态)。"""
     tmp_path = path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
-    os.replace(tmp_path, path)
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.replace(tmp_path, path)
+    except BaseException:
+        # 写入或改名失败时清理残留的 .tmp, 异常原样抛出
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
 
 
 def append_run_record(output_dir: str, record: dict, *, fresh: bool) -> str:

@@ -263,3 +263,21 @@ def test_write_genome_report_leaves_no_temporary_file(tmp_path):
     write_genome_report(rows, str(tmp_path / "genome_report.tsv"))
 
     assert sorted(os.listdir(tmp_path)) == ["genome_report.tsv"]
+
+
+def test_write_genome_report_cleans_temporary_file_when_replace_fails(tmp_path, monkeypatch):
+    path = str(tmp_path / "genome_report.tsv")
+
+    def _boom(src, dst):
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(os, "replace", _boom)
+
+    try:
+        write_genome_report([], path)
+    except OSError as exc:
+        assert "simulated replace failure" in str(exc)
+    else:
+        raise AssertionError("expected OSError to propagate")
+
+    assert os.listdir(tmp_path) == []

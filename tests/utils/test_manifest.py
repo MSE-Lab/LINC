@@ -238,3 +238,21 @@ def test_append_run_record_leaves_no_temporary_file(tmp_path):
     append_run_record(str(tmp_path), _make_record(), fresh=False)
 
     assert sorted(os.listdir(tmp_path)) == [MANIFEST_FILENAME]
+
+
+def test_write_manifest_atomic_cleans_temporary_file_when_replace_fails(tmp_path, monkeypatch):
+    path = str(tmp_path / MANIFEST_FILENAME)
+
+    def _boom(src, dst):
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(os, "replace", _boom)
+
+    try:
+        manifest.write_manifest_atomic(path, {"schema_version": SCHEMA_VERSION, "runs": []})
+    except OSError as exc:
+        assert "simulated replace failure" in str(exc)
+    else:
+        raise AssertionError("expected OSError to propagate")
+
+    assert os.listdir(tmp_path) == []
