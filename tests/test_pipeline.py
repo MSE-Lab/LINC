@@ -762,3 +762,72 @@ def test_run_persists_input_signature_and_genomes_together(tmp_path):
 
     assert repo.load_input_signature() is not None
     assert repo.has_genomes()
+
+
+# ---------------------------------------------------------------- 各阶段耗时(PipelineResult.stage_seconds)
+
+
+_STAGE_KEYS = {"load", "intra", "join", "ssn", "family"}
+
+
+def _assert_timed(value) -> None:
+    assert isinstance(value, float)
+    assert value >= 0.0
+
+
+def test_run_records_wall_seconds_for_every_stage(tmp_path):
+    file_path = tmp_path / "g1.faa"
+    _write_fasta(str(file_path), [("x", "MKV")])
+
+    result = _make_pipeline(FileRepository(str(tmp_path / "state"))).run([str(file_path)])
+
+    assert set(result.stage_seconds) == _STAGE_KEYS
+    for value in result.stage_seconds.values():
+        _assert_timed(value)
+
+
+def test_resume_of_fully_saved_state_reports_all_stages_as_reused(tmp_path):
+    file_path = tmp_path / "g1.faa"
+    _write_fasta(str(file_path), [("x", "MKV")])
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_path)])
+
+    resumed = _make_pipeline(repo).resume([str(file_path)])
+
+    assert resumed.stage_seconds == {name: None for name in _STAGE_KEYS}
+
+
+def test_resume_from_partial_state_times_only_the_stages_that_reran(tmp_path):
+    file_path = tmp_path / "g1.faa"
+    _write_fasta(str(file_path), [("x", "MKV")])
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_path)])
+    for name in ("join_result.pkl", "complete_ssn.pkl", "families.pkl"):
+        path = tmp_path / "state" / name
+        if path.exists():
+            os.remove(path)
+
+    resumed = _make_pipeline(repo).resume([str(file_path)])
+
+    assert resumed.stage_seconds["load"] is None
+    assert resumed.stage_seconds["intra"] is None
+    for name in ("join", "ssn", "family"):
+        _assert_timed(resumed.stage_seconds[name])
+
+
+def test_append_records_wall_seconds_for_every_stage(tmp_path):
+    file_a = tmp_path / "gA.faa"
+    _write_fasta(str(file_a), [("x", "MKV")])
+    repo = FileRepository(str(tmp_path / "state"))
+    _make_pipeline(repo).run([str(file_a)])
+
+    append_dir = tmp_path / "append"
+    append_dir.mkdir()
+    file_b = append_dir / "gB.faa"
+    _write_fasta(str(file_b), [("y", "MKL")])
+
+    appended = _make_pipeline(repo).append([str(file_b)])
+
+    assert set(appended.stage_seconds) == _STAGE_KEYS
+    for value in appended.stage_seconds.values():
+        _assert_timed(value)

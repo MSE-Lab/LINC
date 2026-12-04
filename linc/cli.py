@@ -19,7 +19,9 @@ import json
 import logging
 import os
 import sys
-from typing import List, NoReturn, Optional
+import time
+from dataclasses import asdict
+from typing import Callable, List, NoReturn, Optional
 
 import typer
 
@@ -45,6 +47,13 @@ from .ports.aligner_port import AlignerPort
 from .ports.clustering_port import ClusteringPort
 from .pipeline import ConfigMismatchError, IndexMissingError, Pipeline, PipelineConfig
 from .utils.lock import PipelineLockedError, acquire_pipeline_lock
+from .utils.manifest import (
+    append_run_record,
+    build_input_manifest,
+    build_run_record,
+    collect_tool_versions,
+    now_iso,
+)
 
 app = typer.Typer(
     help=(
@@ -391,6 +400,66 @@ def _write_json(path: str, data: dict) -> None:
         json.dump(data, fh, ensure_ascii=False, indent=2)
 
 
+def _write_run_manifest(
+    *,
+    output_dir: str,
+    mode: str,
+    started_at: str,
+    started_perf: float,
+    result,
+    summaries: dict,
+    aligner_backend: str,
+    config: dict,
+    runtime_options: dict,
+    input_dir: str,
+    genome_files: List[str],
+    append_dir: Optional[str],
+    append_files: List[str],
+) -> Optional[str]:
+    """把本次成功运行追加写入 `<output_dir>/run_manifest.json`, 返回文件路径。
+
+    manifest 只是运行元数据, 任何失败(取版本、读 FASTA 算 sha256、写文件)都只打 warning 并返回 None,
+    不让已经成功的运行失败。全新 `run` 从空记录重新开始, `--resume`/`-a` 追加一条。
+    """
+    try:
+        inputs = {
+            "input_dir": os.path.abspath(input_dir),
+            "files": build_input_manifest(genome_files),
+        }
+        if append_dir is not None:
+            inputs["append_dir"] = os.path.abspath(append_dir)
+            inputs["append_files"] = build_input_manifest(append_files)
+        load_summary = summaries["load"]
+        intra_summary = summaries["intra"]
+        results = {
+            "genomes_loaded": load_summary["loaded_count"],
+            "genomes_failed": load_summary["failed_count"],
+            "total_genes": intra_summary["total_genes"],
+            "total_representatives": intra_summary["total_representatives"],
+            "compression_ratio": intra_summary["compression_ratio"],
+            "n_clusters": summaries["join"]["n_clusters_final"],
+            "n_ssn_edges": summaries["ssn"]["n_edges"],
+            "edge_completion_mode": summaries["ssn"]["edge_completion_mode"],
+            "n_families": summaries["family"]["n_families"],
+        }
+        record = build_run_record(
+            mode=mode,
+            started_at=started_at,
+            finished_at=now_iso(),
+            wall_seconds=time.perf_counter() - started_perf,
+            tools=collect_tool_versions(aligner_backend),
+            config=config,
+            runtime_options=runtime_options,
+            inputs=inputs,
+            stage_seconds=result.stage_seconds,
+            results=results,
+        )
+        return append_run_record(output_dir, record, fresh=(mode == "run"))
+    except Exception as exc:
+        logger.warning("Could not write the run manifest (%s); the run itself is unaffected", exc)
+        return None
+
+
 def _write_outputs_and_print_summary(
     result,
     *,
@@ -399,11 +468,15 @@ def _write_outputs_and_print_summary(
     edge_weight_mode: str,
     mcl_min_component_size: int,
     edge_completion_mode: str,
+    manifest_callback: Optional[Callable[[dict], Optional[str]]] = None,
 ) -> None:
     """写出五个 `*_summary.json`、`Orthogroups.txt`、`gene_genome.tsv`, 再打印末尾汇总块。
 
     `result` 是 `Pipeline.run/resume/append` 返回的 `PipelineResult`。各 Stage 的 summary
     仍照常落盘, 屏幕上只打印一个汇总块(基因组/代表/簇与边/家族/输出位置)。
+
+    `manifest_callback` 非空时, 在全部输出写完后以五个 summary 字典(键 load/intra/join/ssn/family)调用,
+    返回 manifest 路径(失败返回 None); 该路径会列入末尾 `Outputs:` 行。
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -431,6 +504,18 @@ def _write_outputs_and_print_summary(
     gene_genome_path = os.path.join(output_dir, "gene_genome.tsv")
     _write_gene_genome_tsv(result.genomes, gene_genome_path)
 
+    manifest_path: Optional[str] = None
+    if manifest_callback is not None:
+        manifest_path = manifest_callback(
+            {
+                "load": summary,
+                "intra": intra_summary,
+                "join": join_summary,
+                "ssn": ssn_summary,
+                "family": family_summary,
+            }
+        )
+
     # Final summary block (the per-stage *_summary.json files are still written).
     typer.echo("")
     typer.echo(
@@ -452,10 +537,10 @@ def _write_outputs_and_print_summary(
         f"(edge completion: {edge_completion_mode})"
     )
     typer.echo(f"Families: {family_summary['n_families']} orthogroups")
-    typer.echo(
-        f"Outputs: {orthogroups_path}, {gene_genome_path}, "
-        f"{os.path.join(output_dir, '*_summary.json')}"
-    )
+    outputs = [orthogroups_path, gene_genome_path, os.path.join(output_dir, "*_summary.json")]
+    if manifest_path is not None:
+        outputs.append(manifest_path)
+    typer.echo(f"Outputs: {', '.join(outputs)}")
 
 
 @app.command()
@@ -737,32 +822,37 @@ def run(
             # traceback。
             _exit_with_error(str(exc))
 
+        pipeline_config = PipelineConfig(
+            cutoff_i=cutoff_i,
+            cutoff_ii=cutoff_ii,
+            cutoff_c=cutoff_c,
+            cov_mode=cov_mode,
+            max_per_cluster=max_per_cluster,
+            edge_completion_mode=edge_completion_mode,
+            mega_cluster_warning_threshold=mega_cluster_warning_threshold,
+            inflation=inflation,
+            mcl_min_component_size=mcl_min_component_size,
+            edge_weight_mode=edge_weight_mode,
+            edge_weight_alpha=edge_weight_alpha,
+            keep_intermediate=keep_intermediate,
+            threads=threads,
+            dump_raw_hits=dump_raw_hits,
+            touch_evalue=touch_evalue,
+            search_evalue=evalue,
+            family_mode=family_mode,
+        )
         pipeline = Pipeline(
             aligner=aligner,
             clustering_for_intra=UnionFindClustering(),
             clustering_for_mcl=clustering_for_mcl,
             repository=repository,
-            config=PipelineConfig(
-                cutoff_i=cutoff_i,
-                cutoff_ii=cutoff_ii,
-                cutoff_c=cutoff_c,
-                cov_mode=cov_mode,
-                max_per_cluster=max_per_cluster,
-                edge_completion_mode=edge_completion_mode,
-                mega_cluster_warning_threshold=mega_cluster_warning_threshold,
-                inflation=inflation,
-                mcl_min_component_size=mcl_min_component_size,
-                edge_weight_mode=edge_weight_mode,
-                edge_weight_alpha=edge_weight_alpha,
-                keep_intermediate=keep_intermediate,
-                threads=threads,
-                dump_raw_hits=dump_raw_hits,
-                touch_evalue=touch_evalue,
-                search_evalue=evalue,
-                family_mode=family_mode,
-            ),
+            config=pipeline_config,
         )
 
+        run_mode = "append" if append_dir is not None else ("resume" if resume else "run")
+        new_genome_files: List[str] = []
+        started_at = now_iso()
+        started_perf = time.perf_counter()
         try:
             if append_dir is not None:
                 new_genome_files = discover_fasta_files(append_dir)
@@ -805,6 +895,28 @@ def run(
             edge_weight_mode=edge_weight_mode,
             mcl_min_component_size=mcl_min_component_size,
             edge_completion_mode=edge_completion_mode,
+            manifest_callback=lambda summaries: _write_run_manifest(
+                output_dir=output_dir,
+                mode=run_mode,
+                started_at=started_at,
+                started_perf=started_perf,
+                result=result,
+                summaries=summaries,
+                aligner_backend=aligner_backend,
+                config=asdict(pipeline_config),
+                runtime_options={
+                    "threads": threads,
+                    "tool_timeout": tool_timeout,
+                    "aligner": aligner_backend,
+                    "evalue": evalue,
+                    "force": force,
+                    "dump_raw_hits": dump_raw_hits,
+                },
+                input_dir=input_dir,
+                genome_files=genome_files,
+                append_dir=append_dir,
+                append_files=new_genome_files,
+            ),
         )
     finally:
         lock_cm.__exit__(None, None, None)

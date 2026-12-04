@@ -39,6 +39,17 @@ def _use_fake_clustering(monkeypatch):
     monkeypatch.setattr(cli_module, "_build_clustering", lambda *a, **kw: UnionFindClustering())
 
 
+STUB_TOOL_VERSIONS = {"mmseqs": "stub-mmseqs", "mcl": "stub-mcl"}
+
+
+@pytest.fixture(autouse=True)
+def _stub_tool_versions(monkeypatch):
+    # run_manifest.json 会记录外部工具版本; 固定返回值, 避免单测去调用本机真实的 mmseqs/mcl 子进程。
+    monkeypatch.setattr(
+        cli_module, "collect_tool_versions", lambda aligner_backend: dict(STUB_TOOL_VERSIONS)
+    )
+
+
 def _write_fasta(path: str, records: list) -> None:
     with open(path, "w", encoding="utf-8") as fh:
         for header, sequence in records:
@@ -1302,3 +1313,176 @@ def test_run_family_mode_full_graph_can_be_selected(tmp_path, monkeypatch):
 
     assert result.exit_code == 0, result.stdout
     assert captured["family_mode"] == "full_graph"
+
+
+
+# ---------------------------------------------------------------- run_manifest.json(运行元数据)
+
+
+_MANIFEST_STAGES = {"load", "intra", "join", "ssn", "family"}
+
+
+def _make_manifest_inputs(tmp_path):
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV"), ("g2", "MKVLA")])
+    return input_dir
+
+
+def _read_manifest(output_dir) -> dict:
+    return json.loads((output_dir / "run_manifest.json").read_text(encoding="utf-8"))
+
+
+def test_run_writes_manifest_with_expected_fields(tmp_path):
+    import hashlib
+
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    result = runner.invoke(
+        app,
+        [
+            "run", "-i", str(input_dir), "-o", str(output_dir),
+            "--threads", "3", "--tool-timeout", "120",
+        ],
+    )
+
+    assert result.exit_code == 0
+    manifest = _read_manifest(output_dir)
+    assert manifest["schema_version"] == 1
+    assert len(manifest["runs"]) == 1
+    run = manifest["runs"][0]
+    assert run["mode"] == "run"
+    assert run["tools"] == STUB_TOOL_VERSIONS
+    assert run["wall_seconds"] >= 0
+    for key in ("linc_version", "python", "platform", "started_at", "finished_at"):
+        assert run[key]
+
+    # config 是完整的 PipelineConfig; runtime_options 记录不进一致性校验的运行参数。
+    assert run["config"]["family_mode"] == "collapsed"
+    assert run["config"]["mcl_min_component_size"] == 5
+    assert run["runtime_options"]["threads"] == 3
+    assert run["runtime_options"]["tool_timeout"] == 120
+    assert run["runtime_options"]["aligner"] == "mmseqs"
+    assert run["runtime_options"]["force"] is False
+
+    fasta_path = input_dir / "genome01.faa"
+    assert run["inputs"]["input_dir"] == os.path.abspath(str(input_dir))
+    assert run["inputs"]["files"] == [
+        {
+            "name": "genome01.faa",
+            "size": fasta_path.stat().st_size,
+            "sha256": hashlib.sha256(fasta_path.read_bytes()).hexdigest(),
+        }
+    ]
+    assert "append_dir" not in run["inputs"]
+
+    assert set(run["stage_seconds"]) == _MANIFEST_STAGES
+    for value in run["stage_seconds"].values():
+        assert isinstance(value, float) and value >= 0
+
+    family_summary = json.loads((output_dir / "family_summary.json").read_text(encoding="utf-8"))
+    assert run["results"]["n_families"] == family_summary["n_families"]
+    assert run["results"]["genomes_loaded"] == 1
+    assert run["results"]["genomes_failed"] == 0
+    assert run["results"]["total_genes"] == 2
+
+
+def test_run_lists_manifest_in_outputs_line(tmp_path):
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
+    assert "run_manifest.json" in outputs_line
+    assert not (output_dir / "run_manifest.json.tmp").exists()
+
+
+def test_resume_appends_a_second_record_with_reused_stages_as_null(tmp_path):
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-o", str(output_dir), "--resume"]
+    )
+
+    assert result.exit_code == 0
+    runs = _read_manifest(output_dir)["runs"]
+    assert [r["mode"] for r in runs] == ["run", "resume"]
+    assert runs[1]["stage_seconds"] == {name: None for name in _MANIFEST_STAGES}
+
+
+def test_append_records_appended_files_and_all_stage_timings(tmp_path):
+    input_dir = _make_manifest_inputs(tmp_path)
+    append_dir = tmp_path / "batch2"
+    append_dir.mkdir()
+    _write_fasta(str(append_dir / "genome02.faa"), [("h1", "MKV")])
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-a", str(append_dir), "-o", str(output_dir)]
+    )
+
+    assert result.exit_code == 0
+    runs = _read_manifest(output_dir)["runs"]
+    assert [r["mode"] for r in runs] == ["run", "append"]
+    appended = runs[1]
+    assert appended["inputs"]["append_dir"] == os.path.abspath(str(append_dir))
+    assert [f["name"] for f in appended["inputs"]["append_files"]] == ["genome02.faa"]
+    # -i 仍代表最初的基础数据集。
+    assert [f["name"] for f in appended["inputs"]["files"]] == ["genome01.faa"]
+    assert set(appended["stage_seconds"]) == _MANIFEST_STAGES
+    for value in appended["stage_seconds"].values():
+        assert isinstance(value, float)
+    assert appended["results"]["genomes_loaded"] == 2
+
+
+def test_corrupt_manifest_does_not_break_resume(tmp_path):
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+    assert runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)]).exit_code == 0
+    (output_dir / "run_manifest.json").write_text("{not json", encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["run", "-i", str(input_dir), "-o", str(output_dir), "--resume"]
+    )
+
+    assert result.exit_code == 0
+    runs = _read_manifest(output_dir)["runs"]
+    assert [r["mode"] for r in runs] == ["resume"]
+
+
+def test_manifest_write_failure_does_not_fail_the_run(tmp_path, monkeypatch):
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+
+    def _boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli_module, "append_run_record", _boom)
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    assert (output_dir / "Orthogroups.txt").exists()
+    assert not (output_dir / "run_manifest.json").exists()
+    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
+    assert "run_manifest.json" not in outputs_line
+
+
+def test_fresh_run_discards_a_stale_manifest(tmp_path):
+    input_dir = _make_manifest_inputs(tmp_path)
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    (output_dir / "run_manifest.json").write_text(
+        json.dumps({"schema_version": 1, "runs": [{"mode": "stale"}]}), encoding="utf-8"
+    )
+
+    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
+
+    assert result.exit_code == 0
+    assert [r["mode"] for r in _read_manifest(output_dir)["runs"]] == ["run"]

@@ -18,9 +18,11 @@
 """
 import logging
 import os
+import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional
 
 from .core.entities import (
     CompleteSSN,
@@ -110,6 +112,19 @@ class PipelineResult:
     join_result: Optional[IncrementalResult] = None
     complete_ssn: Optional[CompleteSSN] = None
     families: List[OrthologFamily] = field(default_factory=list)
+    # 各阶段墙钟耗时(秒), 键为 load/intra/join/ssn/family。resume 时被复用而未重跑的阶段记 None。只用于运行元数据, 不持久化。
+    stage_seconds: Dict[str, Optional[float]] = field(default_factory=dict)
+
+
+STAGE_NAMES = ("load", "intra", "join", "ssn", "family")
+
+
+@contextmanager
+def _timed(store: Dict[str, Optional[float]], key: str) -> Iterator[None]:
+    """把 with 块的墙钟耗时(秒)记入 `store[key]`; 块内抛异常时不记录。"""
+    start = time.perf_counter()
+    yield
+    store[key] = round(time.perf_counter() - start, 3)
 
 
 class Pipeline:
@@ -393,8 +408,10 @@ class Pipeline:
         # 签名在加载前计算(取加载前的文件大小/mtime), 但要等第一阶段成功后才落盘:
         # 序列校验失败时不留下任何状态, 用户修好输入可直接重跑。
         input_signature = build_input_signature(genome_files)
+        stage_seconds: Dict[str, Optional[float]] = {}
 
-        genomes = GenomeLoadStage().run(genome_files)
+        with _timed(stage_seconds, "load"):
+            genomes = GenomeLoadStage().run(genome_files)
         # 签名与 genomes 同批原子提交, 避免只落其一导致 --resume 状态不自洽。
         self._repository.commit_state_batch(
             {"input_signature": input_signature, "genomes": genomes}
@@ -402,23 +419,27 @@ class Pipeline:
 
         loaded_genomes = self._loaded_only(genomes)
 
-        intra_results = self._run_intra(loaded_genomes)
-        self._repository.save_intra_results(intra_results)
+        with _timed(stage_seconds, "intra"):
+            intra_results = self._run_intra(loaded_genomes)
+            self._repository.save_intra_results(intra_results)
 
-        join_result = self._run_join(loaded_genomes, intra_results)
-        self._repository.save_join_result(join_result)
+        with _timed(stage_seconds, "join"):
+            join_result = self._run_join(loaded_genomes, intra_results)
+            self._repository.save_join_result(join_result)
 
-        collapse_map = self._collapse_map(intra_results, join_result)
+        # collapse_map 的计算归入 ssn 阶段计时。
+        with _timed(stage_seconds, "ssn"):
+            collapse_map = self._collapse_map(intra_results, join_result)
+            complete_ssn = self._run_ssn(
+                loaded_genomes, intra_results, join_result, collapse_map
+            )
+            self._repository.save_complete_ssn(complete_ssn)
 
-        complete_ssn = self._run_ssn(
-            loaded_genomes, intra_results, join_result, collapse_map
-        )
-        self._repository.save_complete_ssn(complete_ssn)
-
-        families = self._run_family(
-            complete_ssn, intra_results, join_result, collapse_map
-        )
-        self._repository.save_families(families)
+        with _timed(stage_seconds, "family"):
+            families = self._run_family(
+                complete_ssn, intra_results, join_result, collapse_map
+            )
+            self._repository.save_families(families)
 
         # (挪到末尾): 持久化本次运行使用的全部算法参数, 供后续 --resume/--append 校验一致性。必须等全部 Stage 产出都已成功落盘之后才保存, 否则一旦中途崩溃,
         # config.pkl 会被"提前"更新为本次参数, 而部分 Stage 产出仍是旧参数(甚至是上一次运行遗留)的残留文件, 导致下次 resume
@@ -431,6 +452,7 @@ class Pipeline:
             join_result=join_result,
             complete_ssn=complete_ssn,
             families=families,
+            stage_seconds=stage_seconds,
         )
 
     def resume(self, genome_files: List[str], force: bool = False) -> PipelineResult:
@@ -446,12 +468,15 @@ class Pipeline:
         # 先处理上次 append 崩溃遗留的未完成批量提交。
         repo.recover_pending_commit()
         forced_override = self._check_config_consistency(force=force, action="resume")
+        # 被复用而未重跑的阶段保持 None。
+        stage_seconds: Dict[str, Optional[float]] = {name: None for name in STAGE_NAMES}
 
         if repo.has_genomes():
             genomes = repo.load_genomes()
         else:
-            genomes = GenomeLoadStage().run(genome_files)
-            repo.save_genomes(genomes)
+            with _timed(stage_seconds, "load"):
+                genomes = GenomeLoadStage().run(genome_files)
+                repo.save_genomes(genomes)
 
         loaded_genomes = self._loaded_only(genomes)
 
@@ -459,39 +484,47 @@ class Pipeline:
         # join_result/complete_ssn/families 缓存(它们可能是用旧参数算出的)——必须强制忽略缓存, 从 IntraGenomeStage
         # 开始用本次新参数对全部历史基因组重新计算, 避免同一次产出里混用新旧参数。
         if forced_override or not repo.has_intra_results():
-            intra_results = self._run_intra(loaded_genomes)
-            repo.save_intra_results(intra_results)
+            with _timed(stage_seconds, "intra"):
+                intra_results = self._run_intra(loaded_genomes)
+                repo.save_intra_results(intra_results)
         else:
             intra_results = repo.load_intra_results()
             self._check_genome_indexes(intra_results)
 
         if forced_override or not repo.has_join_result():
-            join_result = self._run_join(loaded_genomes, intra_results)
-            repo.save_join_result(join_result)
+            with _timed(stage_seconds, "join"):
+                join_result = self._run_join(loaded_genomes, intra_results)
+                repo.save_join_result(join_result)
         else:
             join_result = repo.load_join_result()
 
         need_ssn = forced_override or not repo.has_complete_ssn()
         need_families = forced_override or not repo.has_families()
+        # collapse_map 的计算归入 ssn 阶段计时(只要 ssn/family 任一需要重跑就会计算; 只重跑 family 时它的耗时不单独记录)。
+        collapse_start = time.perf_counter()
         collapse_map = (
             self._collapse_map(intra_results, join_result)
             if (need_ssn or need_families)
             else {}
         )
+        collapse_seconds = time.perf_counter() - collapse_start
 
         if need_ssn:
-            complete_ssn = self._run_ssn(
-                loaded_genomes, intra_results, join_result, collapse_map
-            )
-            repo.save_complete_ssn(complete_ssn)
+            with _timed(stage_seconds, "ssn"):
+                complete_ssn = self._run_ssn(
+                    loaded_genomes, intra_results, join_result, collapse_map
+                )
+                repo.save_complete_ssn(complete_ssn)
+            stage_seconds["ssn"] = round(stage_seconds["ssn"] + collapse_seconds, 3)
         else:
             complete_ssn = repo.load_complete_ssn()
 
         if need_families:
-            families = self._run_family(
-                complete_ssn, intra_results, join_result, collapse_map
-            )
-            repo.save_families(families)
+            with _timed(stage_seconds, "family"):
+                families = self._run_family(
+                    complete_ssn, intra_results, join_result, collapse_map
+                )
+                repo.save_families(families)
         else:
             families = repo.load_families()
 
@@ -504,6 +537,7 @@ class Pipeline:
             join_result=join_result,
             complete_ssn=complete_ssn,
             families=families,
+            stage_seconds=stage_seconds,
         )
 
     def append(self, new_genome_files: List[str], force: bool = False) -> PipelineResult:
@@ -525,6 +559,7 @@ class Pipeline:
         repo.recover_pending_commit()
         forced_override = self._check_config_consistency(force=force, action="append")
 
+        stage_seconds: Dict[str, Optional[float]] = {}
         historical_genomes = repo.load_genomes()
         historical_intra = repo.load_intra_results()
         historical_join = repo.load_join_result()
@@ -535,12 +570,16 @@ class Pipeline:
         if self._config.edge_completion_mode == "full" and not forced_override:
             self._check_genome_indexes(historical_intra, action="append")
 
-        new_genomes = GenomeLoadStage().run(
-            new_genome_files, existing_genomes=historical_genomes
-        )
+        with _timed(stage_seconds, "load"):
+            new_genomes = GenomeLoadStage().run(
+                new_genome_files, existing_genomes=historical_genomes
+            )
         new_loaded = self._loaded_only(new_genomes)
 
+        # intra 耗时含 --force 时对历史基因组的重算。
+        intra_start = time.perf_counter()
         new_intra_results = self._run_intra(new_loaded)
+        intra_seconds = time.perf_counter() - intra_start
 
         merged_genomes = {**historical_genomes, **new_genomes}
         merged_loaded = self._loaded_only(merged_genomes)
@@ -550,29 +589,36 @@ class Pipeline:
         # join_result 增量并入"的优化路径, 改为对"历史+新增"全部基因组从头跑一次 GlobalJoinStage, 避免新旧参数在同一次产出里混搭。
         if forced_override:
             historical_loaded = self._loaded_only(historical_genomes)
+            redo_start = time.perf_counter()
             historical_intra = self._run_intra(historical_loaded)
+            intra_seconds += time.perf_counter() - redo_start
             merged_intra_results = {**historical_intra, **new_intra_results}
-            join_result = self._run_join(merged_loaded, merged_intra_results)
+            with _timed(stage_seconds, "join"):
+                join_result = self._run_join(merged_loaded, merged_intra_results)
         else:
             merged_intra_results = {**historical_intra, **new_intra_results}
-            join_result = self._run_join(
-                new_loaded,
-                new_intra_results,
-                initial_global_lib=historical_join.global_lib,
-                initial_ssn_edges=historical_join.ssn_edges,
-                initial_cluster_counter=historical_join.cluster_counter,
-                initial_touching_map=historical_join.touching_map,
-            )
+            with _timed(stage_seconds, "join"):
+                join_result = self._run_join(
+                    new_loaded,
+                    new_intra_results,
+                    initial_global_lib=historical_join.global_lib,
+                    initial_ssn_edges=historical_join.ssn_edges,
+                    initial_cluster_counter=historical_join.cluster_counter,
+                    initial_touching_map=historical_join.touching_map,
+                )
             # 历史 join_result 的 touching_map 接续传入, GlobalJoinStage 会与新基因组的接触记录合并, 并把已被合并失效的历史簇 id
             # 重映射到现役簇(只处理历史条目), 避免 append 后历史基因组的"接触放宽"丢失。--force 重算分支是从头全量运行, 无需传入。
+        stage_seconds["intra"] = round(intra_seconds, 3)
 
-        collapse_map = self._collapse_map(merged_intra_results, join_result)
-        complete_ssn = self._run_ssn(
-            merged_loaded, merged_intra_results, join_result, collapse_map
-        )
-        families = self._run_family(
-            complete_ssn, merged_intra_results, join_result, collapse_map
-        )
+        with _timed(stage_seconds, "ssn"):
+            collapse_map = self._collapse_map(merged_intra_results, join_result)
+            complete_ssn = self._run_ssn(
+                merged_loaded, merged_intra_results, join_result, collapse_map
+            )
+        with _timed(stage_seconds, "family"):
+            families = self._run_family(
+                complete_ssn, merged_intra_results, join_result, collapse_map
+            )
 
         # 注意: `-i` 对应的 input_signature 不随 append 变化(`-i` 始终代表历史基础数据集, 只有 `-a` 每次追加的新目录才变化), 因此这里不更新
         # input_signature, 只更新实际的 Stage 产出。
@@ -607,4 +653,5 @@ class Pipeline:
             join_result=join_result,
             complete_ssn=complete_ssn,
             families=families,
+            stage_seconds=stage_seconds,
         )

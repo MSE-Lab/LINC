@@ -207,6 +207,7 @@ Running `linc run` generates the following files in `--output-dir`:
 - **`join_summary.json`**: Global join statistics and representative library metrics.
 - **`ssn_summary.json`**: SSN node and edge completion statistics.
 - **`family_summary.json`**: MCL clustering metrics and family size distribution.
+- **`run_manifest.json`**: Reproducibility record, `{"schema_version": 1, "runs": [...]}`. Every successful `linc run`, `--resume` and `-a` appends one record (a fresh `linc run` starts the list over): `mode`, start/finish time and wall seconds, LINC/Python/platform versions, the versions of the external tools actually used (mmseqs or diamond, and mcl; `null` if a version cannot be read), the full algorithm config, runtime options (`threads`, `--tool-timeout`, `--aligner`, `--evalue`, `--force`, `--dump-raw-hits`), the input FASTA files (name, size, sha256; plus the `-a` batch when appending), per-stage wall seconds (`load`, `intra`, `join`, `ssn`, `family`; `null` for stages reused on `--resume`) and the headline result counts. Failed runs are not recorded, and a problem writing this file only produces a warning without failing the run.
 
 Running `linc pan` writes the following files into the report directory (`<output_dir>/report/` by default):
 
