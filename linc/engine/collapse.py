@@ -121,14 +121,11 @@ def compute_collapse_details(
                 # 与 Stage 2/SSN 共用最佳 hit 规则; identity 相同时由 coverage/bitscore/字典序打破平局。
                 pair_hit = best_hit_by_pair(intra.pairwise_hits)
             for member in sorted(local_cluster.member_ids - set(reps)):
-                best_rep = min(
-                    reps,
-                    key=lambda r: (
-                        -(pair_hit[frozenset((r, member))].identity
-                          if frozenset((r, member)) in pair_hit else -1.0),
-                        r,
-                    ),
-                )
+                def rep_key(r):
+                    hit = pair_hit.get(frozenset((r, member)))
+                    return (-hit.identity if hit is not None else 1.0, r)
+
+                best_rep = min(reps, key=rep_key)
                 hit = pair_hit.get(frozenset((best_rep, member)))
                 details[member] = CollapseRecord(
                     anchor=details[best_rep].anchor,
