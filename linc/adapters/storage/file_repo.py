@@ -7,10 +7,17 @@
 这些对象只是程序内部中间状态, 不要求人类可读, 因此选用 pickle(而非 json)
 以避免为 dataclass/Set 等结构额外编写编解码器。
 
-存储体积优化: 大规模(数百至上千基因组)场景下 `genomes.pkl`/`intra_results.pkl` 体积可能较大(前者存有全部基因序列, 后者存有 IntraGenomeStage
-全对全比对的全部原始结果以供下游免费复用), 为降低磁盘占用, 所有状态文件统一用 gzip 压缩写入(序列/比对结果等高重复度文本数据压缩比通常可达 3-4 倍),
-不改变数据结构本身。压缩级别固定为 `GZIP_COMPRESS_LEVEL`(默认 3, 低于 gzip 默认的 9): 状态文件在每个 Stage 结束时整体写出,
-级别 9 最慢而体积收益很小, 降低级别可明显缩短大数据集下的落盘耗时, 读取不受级别影响。读取时优先按 gzip 解压, 若文件是未压缩的 pickle, 自动回退为直接 pickle 读取。
+存储体积优化: 大规模(数百至上千基因组)场景下 `genomes`/`intra_results` 体积较大(前者存有全部基因序列, 后者存有 IntraGenomeStage
+全对全比对的原始结果以供下游复用), 为降低磁盘占用, 所有状态文件统一用 gzip 压缩写入(序列/比对结果等高重复度文本数据压缩比通常可达 3-4 倍),
+不改变数据结构本身。压缩级别固定为 `GZIP_COMPRESS_LEVEL`(默认 3, 低于 gzip 默认的 9): 级别 9 最慢而体积收益很小,
+降低级别可明显缩短大数据集下的落盘耗时, 读取不受级别影响。读取时优先按 gzip 解压, 若文件是未压缩的 pickle, 自动回退为直接 pickle 读取。
+
+按基因组不可变分片存储: `genomes` 与 `intra_results` 按 `genome_id` 独立落盘为
+`state/genomes/<genome_id>.<tag>.pkl` 与 `state/intra_results/<genome_id>.<tag>.pkl`,
+原位置的 `genomes.pkl` / `intra_results.pkl` 只保存轻量清单(`{"__sharded__": True, "shards": {genome_id: filename}}`)。
+`--append` 增量保存时, 已加载且对象引用未变的历史基因组分片直接复用、零磁盘写入, 只写出新增基因组的新分片;
+`--force` 等场景重算同一 `genome_id` 时写入带新随机后缀的新分片, 绝不覆写提交前的旧分片, 清单原子切换后再清理不再被引用的旧分片。
+读取时若清单不含 `__sharded__` 标记, 自动按旧版单文件格式原样返回。
 
 多文件原子批量提交: `--append`需要一次性更新 genomes/intra_results/join_result/complete_ssn/families/config多个状态文件,
 单个文件的写入虽然原子, 但文件之间没有整体原子性, 中途崩溃会留下"新旧混杂"的 state(例如 genomes 已含新基因组, intra/join 仍是旧的, 之后--resume
@@ -34,7 +41,7 @@ import logging
 import os
 import pickle
 import uuid
-from typing import Any, Dict, List, NoReturn, Optional
+from typing import Any, Dict, List, NoReturn, Optional, Set, Tuple
 
 from ...core.entities import CompleteSSN, Genome, GenomeIntraResult, IncrementalResult, OrthologFamily
 
@@ -98,6 +105,9 @@ class FileRepository:
         "config": "config.pkl",
     }
 
+    _SHARDED_KEYS = ("genomes", "intra_results")
+    _SHARDED_MARKER = "__sharded__"
+
     def __init__(self, work_dir: str, read_only: bool = False) -> None:
         """`work_dir` 通常为 `<output_dir>/linc_work/state`。
 
@@ -112,6 +122,8 @@ class FileRepository:
         self._append_history_path = os.path.join(self._state_dir, "append_history.jsonl")
         self._run_id_path = os.path.join(self._state_dir, "run_id.pkl")
         self._run_id: Optional[str] = None
+        # 已加载或已提交的分片缓存: key -> {genome_id: (obj, shard_filename)}。
+        self._shard_cache: Dict[str, Dict[str, Tuple[Any, str]]] = {}
 
     _COMMIT_MARKER = "commit_pending.json"
     _NEW_SUFFIX = ".new"
@@ -165,14 +177,143 @@ class FileRepository:
             self._run_id = existing
         return self._run_id
 
-    def _save(self, key: str, obj) -> None:
-        # gzip 压缩写入: 大规模场景下显著降低磁盘占用, 不改变整体"写临时文件再原子替换"的落盘语义。 schema 版本标记:
-        # 实际数据包一层{"__schema_version__": N, "payload": obj}, 供 `_load()` 校验。
-        path = self._path(key)
+    def _write_atomic(self, path: str, obj: Any) -> None:
+        """通过写 `.tmp` + fsync + `os.replace` + 目录 fsync 原子落盘单个状态文件。"""
         tmp_path = path + ".tmp"
         self._write_wrapped(tmp_path, obj)
         os.replace(tmp_path, path)
         _fsync_dir(self._state_dir)
+
+    def _save(self, key: str, obj: Any) -> None:
+        # 分片键(genomes/intra_results)只写新增或变更的基因组分片, 再原子替换轻量清单并清理过期分片。
+        if key in self._SHARDED_KEYS:
+            manifest, new_cache = self._prepare_sharded_manifest(key, obj)
+            self._write_atomic(self._path(key), manifest)
+            self._shard_cache[key] = new_cache
+            self._cleanup_unused_shards(key, set(manifest["shards"].values()))
+            return
+        self._write_atomic(self._path(key), obj)
+
+    # ---- 按基因组不可变分片 ----
+    def _shard_dir(self, key: str) -> str:
+        return os.path.join(self._state_dir, key)
+
+    @staticmethod
+    def _new_shard_name(genome_id: str) -> str:
+        safe = "".join(
+            ch if (ch.isalnum() or ch in ("_", "-")) else "_"
+            for ch in str(genome_id)
+        )
+        return f"{safe or 'shard'}.{uuid.uuid4().hex[:8]}.pkl"
+
+    def _extract_shard_map(self, payload: Any, path: str) -> Optional[Dict[str, Any]]:
+        """若 payload 是分片清单则返回其 `shards` 映射; 否则(旧版单文件或 None)返回 None。"""
+        if not (isinstance(payload, dict) and payload.get(self._SHARDED_MARKER) is True):
+            return None
+        shards = payload.get("shards")
+        if not isinstance(shards, dict):
+            raise StateCorruptedError(
+                f"Sharded state manifest has an invalid 'shards' field: {path}"
+            )
+        return shards
+
+    def _prepare_sharded_manifest(
+        self, key: str, mapping: Dict[str, Any]
+    ) -> Tuple[Dict[str, Any], Dict[str, Tuple[Any, str]]]:
+        """写出分片键中新增或对象已变更的基因组分片, 返回轻量清单与新缓存映射。
+
+        对象引用未变且磁盘分片仍存在时直接复用旧分片, 避免增量追加时重写历史数据;
+        新增或重算对象写入带独立后缀的新分片, 不覆写已提交的旧分片。
+        """
+        shard_dir = self._shard_dir(key)
+        cached = self._shard_cache.get(key, {})
+        shards: Dict[str, str] = {}
+        new_cache: Dict[str, Tuple[Any, str]] = {}
+        wrote_any = False
+
+        for genome_id, obj in mapping.items():
+            entry = cached.get(genome_id)
+            if (
+                entry is not None
+                and entry[0] is obj
+                and os.path.exists(os.path.join(shard_dir, entry[1]))
+            ):
+                shard_name = entry[1]
+            else:
+                if not wrote_any:
+                    os.makedirs(shard_dir, exist_ok=True)
+                    wrote_any = True
+                shard_name = self._new_shard_name(genome_id)
+                shard_path = os.path.join(shard_dir, shard_name)
+                try:
+                    self._write_wrapped(shard_path, obj)
+                except BaseException:
+                    if os.path.exists(shard_path):
+                        os.remove(shard_path)
+                    raise
+            shards[genome_id] = shard_name
+            new_cache[genome_id] = (obj, shard_name)
+
+        if wrote_any:
+            _fsync_dir(shard_dir)
+
+        manifest = {self._SHARDED_MARKER: True, "shards": shards}
+        return manifest, new_cache
+
+    def _load_sharded(self, key: str) -> Optional[Dict[str, Any]]:
+        """加载分片键对应的字典; 读取到旧版单文件格式时直接原样返回。"""
+        manifest_path = self._path(key)
+        payload = self._load_file(manifest_path)
+        if payload is None:
+            return None
+        shards = self._extract_shard_map(payload, manifest_path)
+        if shards is None:
+            return payload
+
+        shard_dir = self._shard_dir(key)
+        result: Dict[str, Any] = {}
+        cache: Dict[str, Tuple[Any, str]] = {}
+        for genome_id, shard_name in shards.items():
+            if not isinstance(shard_name, str) or os.path.basename(shard_name) != shard_name:
+                raise StateCorruptedError(
+                    f"Sharded state manifest has an invalid shard filename for {key}[{genome_id}]: "
+                    f"{shard_name!r} in {manifest_path}"
+                )
+            shard_path = os.path.join(shard_dir, shard_name)
+            if not os.path.exists(shard_path):
+                raise StateCorruptedError(
+                    f"Missing shard file referenced by {manifest_path}: {shard_path}; "
+                    f"inspect linc_work/state/ and do not partially delete state files."
+                )
+            obj = self._load_file(shard_path)
+            result[genome_id] = obj
+            cache[genome_id] = (obj, shard_name)
+
+        self._shard_cache[key] = cache
+        return result
+
+    def _cleanup_unused_shards(
+        self, key: str, active_shards: Optional[Set[str]] = None
+    ) -> bool:
+        """删除分片目录中不再被当前清单引用的过期或孤立分片, 返回是否有文件被删除。"""
+        shard_dir = self._shard_dir(key)
+        if not os.path.isdir(shard_dir):
+            return False
+
+        if active_shards is None:
+            manifest_path = self._path(key)
+            shards = self._extract_shard_map(self._load_file(manifest_path), manifest_path)
+            active_shards = set(shards.values()) if shards is not None else set()
+
+        removed = False
+        for name in os.listdir(shard_dir):
+            if name in active_shards:
+                continue
+            full_path = os.path.join(shard_dir, name)
+            if os.path.isfile(full_path):
+                os.remove(full_path)
+                removed = True
+        return removed
 
     def _write_wrapped(self, target_path: str, obj) -> None:
         """把 obj 包上 schema/run_id 标记后 gzip+pickle 写到 target_path, 并 fsync。"""
@@ -204,9 +345,17 @@ class FileRepository:
         self.recover_pending_commit()
 
         keys = list(entries)
-        # 阶段一: 全部写成 .new, 旧状态完全未动。
+        pending_manifests: Dict[str, Dict[str, Any]] = {}
+        pending_caches: Dict[str, Dict[str, Tuple[Any, str]]] = {}
+        # 阶段一: 分片键先落盘新增分片并生成轻量清单, 再把全部条目写成 .new, 旧状态完全未动。
         for key in keys:
-            self._write_wrapped(self._path(key) + self._NEW_SUFFIX, entries[key])
+            value = entries[key]
+            if key in self._SHARDED_KEYS:
+                manifest, new_cache = self._prepare_sharded_manifest(key, value)
+                pending_manifests[key] = manifest
+                pending_caches[key] = new_cache
+                value = manifest
+            self._write_wrapped(self._path(key) + self._NEW_SUFFIX, value)
         # 所有 .new 内容已 fsync; 再让它们的目录条目落盘, 之后才写标记。
         _fsync_dir(self._state_dir)
 
@@ -220,9 +369,12 @@ class FileRepository:
         os.replace(marker_tmp, marker_path)
         _fsync_dir(self._state_dir)
 
-        # 阶段二: 逐个改名生效, 全部完成后删除标记。
+        # 阶段二: 逐个改名生效, 全部完成后删除标记, 再更新分片缓存并清理不再被引用的旧分片。
         self._roll_forward(keys)
         os.remove(marker_path)
+        for key, manifest in pending_manifests.items():
+            self._shard_cache[key] = pending_caches[key]
+            self._cleanup_unused_shards(key, set(manifest["shards"].values()))
 
     def _roll_forward(self, keys: List[str]) -> None:
         for key in keys:
@@ -281,6 +433,14 @@ class FileRepository:
                 logger.warning("Removing leftover temporary file from before the commit point: %s", new_path)
                 os.remove(new_path)
                 handled = True
+
+        # 前滚或清理 .new 后, 磁盘上的清单即为最终生效状态; 清理不再被引用的孤立/过期分片。
+        for key in self._SHARDED_KEYS:
+            if self._cleanup_unused_shards(key):
+                handled = True
+
+        if handled:
+            self._shard_cache.clear()
         return handled
 
     @staticmethod
@@ -293,8 +453,8 @@ class FileRepository:
             f"rerunning is not recommended (completed work would be lost)."
         ) from exc
 
-    def _load(self, key: str) -> Any:
-        """读取并反序列化 `key` 对应的状态文件; 文件不存在返回 None。
+    def _load_file(self, path: str) -> Any:
+        """读取并反序列化单个状态文件; 文件不存在返回 None。
 
         - 先按 gzip+pickle(当前格式)读取;
         - 若不是 gzip(`gzip.BadGzipFile`), 视为未压缩的
@@ -303,7 +463,6 @@ class FileRepository:
           `StateCorruptedError`;
         - 读出后交给 `_unwrap_schema` 校验 schema 版本与 run_id 并剥离包装。
         """
-        path = self._path(key)
         if not os.path.exists(path):
             return None
         try:
@@ -316,6 +475,11 @@ class FileRepository:
         except Exception as exc:
             self._raise_corrupted(path, exc)
         return self._unwrap_schema(raw, path)
+
+    def _load(self, key: str) -> Any:
+        if key in self._SHARDED_KEYS:
+            return self._load_sharded(key)
+        return self._load_file(self._path(key))
 
     def _unwrap_schema(self, raw: Any, path: str) -> Any:
         """校验并剥离 schema 版本标记。

@@ -99,10 +99,10 @@ def test_save_uses_atomic_replace_leaves_no_tmp_file(tmp_path):
 
 
 def test_saved_state_file_is_gzip_compressed(tmp_path):
-    """状态文件应以 gzip 压缩写入, 而非原始 pickle。"""
+    """状态文件(含分片与清单)应以 gzip 压缩写入, 而非原始 pickle。"""
     state_dir = tmp_path / "state"
     repo = FileRepository(str(state_dir))
-    # 构造一段高重复度的长序列, 验证压缩后文件体积确实小于未压缩pickle。
+    # 构造一段高重复度的长序列, 验证压缩后总文件体积确实小于未压缩 pickle。
     long_sequence = "MK" * 5000
     genome = Genome(
         genome_id="g1",
@@ -111,15 +111,18 @@ def test_saved_state_file_is_gzip_compressed(tmp_path):
     )
     repo.save_genomes({"g1": genome, "_padding": long_sequence})
 
-    path = state_dir / "genomes.pkl"
-    assert path.exists()
-    # 文件头应是 gzip magic number, 而不是 pickle 的 opcode。
-    with open(path, "rb") as fh:
-        magic = fh.read(2)
-    assert magic == b"\x1f\x8b"
+    manifest_path = state_dir / "genomes.pkl"
+    shard_paths = list((state_dir / "genomes").glob("*.pkl"))
+    assert manifest_path.exists()
+    assert len(shard_paths) == 2
+
+    # 清单与每个分片文件头都应是 gzip magic number, 而不是 pickle 的 opcode。
+    for path in [manifest_path, *shard_paths]:
+        with open(path, "rb") as fh:
+            assert fh.read(2) == b"\x1f\x8b"
 
     raw_pickle_size = len(pickle.dumps({"g1": genome, "_padding": long_sequence}))
-    compressed_size = path.stat().st_size
+    compressed_size = sum(p.stat().st_size for p in [manifest_path, *shard_paths])
     assert compressed_size < raw_pickle_size
 
 
@@ -566,11 +569,11 @@ def test_save_fsyncs_file_before_replace_and_dir_after(tmp_path, monkeypatch):
     repo._get_or_create_run_id()  # run_id.pkl 的创建不属于本用例关注的顺序
     events = _record_fsync_and_replace(monkeypatch)
 
-    repo.save_genomes({"g1": Genome(genome_id="g1", file_path="g1.faa")})
+    repo.save_config({"k": 1})
 
     assert events == [
         ("fsync", "file"),
-        ("replace", "genomes.pkl"),
+        ("replace", "config.pkl"),
         ("fsync", "dir"),
     ]
 
@@ -586,7 +589,9 @@ def test_commit_state_batch_fsync_order(tmp_path, monkeypatch):
     })
 
     assert events == [
-        # 阶段一: 两个 .new 先各自 fsync, 再 fsync 目录
+        # 阶段一: 先写并 fsync 新分片及分片目录, 再各自 fsync 清单/非分片 .new 与 state 目录
+        ("fsync", "file"),
+        ("fsync", "dir"),
         ("fsync", "file"),
         ("fsync", "file"),
         ("fsync", "dir"),
@@ -667,7 +672,8 @@ def test_state_files_are_written_with_configured_gzip_level(tmp_path, monkeypatc
     repo.commit_state_batch({"config": {"k": 1}})
 
     assert FileRepository.GZIP_COMPRESS_LEVEL == 3
-    assert seen_levels == [FileRepository.GZIP_COMPRESS_LEVEL] * 2
+    # 1 个基因组分片 + 1 个 genomes 清单 + 1 个 config = 3 次 gzip 写入
+    assert seen_levels == [FileRepository.GZIP_COMPRESS_LEVEL] * 3
     assert FileRepository(str(state_dir)).load_config() == {"k": 1}
 
 
@@ -683,3 +689,192 @@ def test_gzip_level_does_not_affect_reading_files_written_with_other_levels(tmp_
         pickle.dump(wrapped, gz)
 
     assert set(FileRepository(str(state_dir)).load_genomes()) == {"g1"}
+
+
+# ---- 按基因组不可变分片存储 ----
+
+def test_sharded_append_reuses_historical_shards_without_rewriting(tmp_path, monkeypatch):
+    """跨进程增量追加时, 历史基因组与 intra_results 分片应直接复用、不被重写。"""
+    state_dir = tmp_path / "state"
+    repo1 = FileRepository(str(state_dir))
+    repo1.commit_state_batch({
+        "genomes": {
+            "G00001": Genome(genome_id="G00001", file_path="a.faa"),
+            "G00002": Genome(genome_id="G00002", file_path="b.faa"),
+        },
+        "intra_results": {
+            "G00001": GenomeIntraResult(genome_id="G00001", n_genes=10),
+            "G00002": GenomeIntraResult(genome_id="G00002", n_genes=20),
+        },
+    })
+
+    old_genome_shards = {
+        p.name: p.stat().st_mtime_ns for p in (state_dir / "genomes").glob("*.pkl")
+    }
+    old_intra_shards = {
+        p.name: p.stat().st_mtime_ns for p in (state_dir / "intra_results").glob("*.pkl")
+    }
+    assert len(old_genome_shards) == 2
+    assert len(old_intra_shards) == 2
+
+    # 新建实例模拟跨进程 --append: 加载历史对象后仅加入 G00003
+    repo2 = FileRepository(str(state_dir))
+    hist_genomes = repo2.load_genomes()
+    hist_intra = repo2.load_intra_results()
+
+    written_paths = []
+    real_write = FileRepository._write_wrapped
+
+    def _recording_write(self, target_path, obj):
+        written_paths.append(target_path)
+        return real_write(self, target_path, obj)
+
+    monkeypatch.setattr(FileRepository, "_write_wrapped", _recording_write)
+
+    repo2.commit_state_batch({
+        "genomes": {
+            **hist_genomes,
+            "G00003": Genome(genome_id="G00003", file_path="c.faa"),
+        },
+        "intra_results": {
+            **hist_intra,
+            "G00003": GenomeIntraResult(genome_id="G00003", n_genes=30),
+        },
+    })
+
+    # 历史分片文件名和 mtime 均未变化, 仅新增了 G00003 的 2 个分片
+    for name, mtime in old_genome_shards.items():
+        assert (state_dir / "genomes" / name).stat().st_mtime_ns == mtime
+    for name, mtime in old_intra_shards.items():
+        assert (state_dir / "intra_results" / name).stat().st_mtime_ns == mtime
+
+    shard_writes = [
+        p for p in written_paths
+        if p.startswith(str(state_dir / "genomes") + "/")
+        or p.startswith(str(state_dir / "intra_results") + "/")
+    ]
+    assert len(shard_writes) == 2
+    assert all("G00003." in p for p in shard_writes)
+
+    reloaded = FileRepository(str(state_dir))
+    assert set(reloaded.load_genomes()) == {"G00001", "G00002", "G00003"}
+    assert reloaded.load_intra_results()["G00003"].n_genes == 30
+
+
+def test_sharded_overwrite_same_genome_id_writes_new_shard_and_cleans_old(tmp_path):
+    """同一 genome_id 重算新对象(--force 等场景)应写新分片并清理旧分片。"""
+    state_dir = tmp_path / "state"
+    repo = FileRepository(str(state_dir))
+    repo.save_intra_results({"G00001": GenomeIntraResult(genome_id="G00001", n_genes=10)})
+    old_shards = [p.name for p in (state_dir / "intra_results").glob("*.pkl")]
+    assert len(old_shards) == 1
+
+    # 模拟 --resume --force 在新进程中不读取旧缓存直接重算保存
+    repo2 = FileRepository(str(state_dir))
+    repo2.save_intra_results({"G00001": GenomeIntraResult(genome_id="G00001", n_genes=99)})
+
+    new_shards = [p.name for p in (state_dir / "intra_results").glob("*.pkl")]
+    assert len(new_shards) == 1
+    assert new_shards != old_shards
+    assert FileRepository(str(state_dir)).load_intra_results()["G00001"].n_genes == 99
+
+
+def test_sharded_crash_recovery_cleans_orphan_and_obsolete_shards(tmp_path, monkeypatch):
+    """批量提交在提交点前/后崩溃, 恢复后都只保留生效清单引用的分片。"""
+    # 场景 1: 提交点前崩溃 -> 保留旧分片, 清理未提交的新分片
+    dir_before = tmp_path / "before"
+    repo1 = FileRepository(str(dir_before))
+    _seed_old_state(repo1)
+    old_shard = next((dir_before / "genomes").glob("*.pkl")).name
+
+    _fail_replace_when_dst_endswith(monkeypatch, "commit_pending.json")
+    with pytest.raises(OSError):
+        repo1.commit_state_batch(_new_batch())
+    monkeypatch.undo()
+
+    # 恢复前新分片虽已写入目录, 但旧分片未受损
+    assert len(list((dir_before / "genomes").glob("*.pkl"))) == 2
+    fresh1 = FileRepository(str(dir_before))
+    assert fresh1.recover_pending_commit() is True
+    assert [p.name for p in (dir_before / "genomes").glob("*.pkl")] == [old_shard]
+    assert set(fresh1.load_genomes()) == {"old"}
+
+    # 场景 2: 提交点后崩溃 -> 前滚生效并清理过期的旧分片
+    dir_after = tmp_path / "after"
+    repo2 = FileRepository(str(dir_after))
+    _seed_old_state(repo2)
+    old_shard_2 = next((dir_after / "genomes").glob("*.pkl")).name
+
+    _fail_replace_when_dst_endswith(monkeypatch, "join_result.pkl")
+    with pytest.raises(OSError):
+        repo2.commit_state_batch(_new_batch())
+    monkeypatch.undo()
+
+    fresh2 = FileRepository(str(dir_after))
+    assert fresh2.recover_pending_commit() is True
+    remaining = [p.name for p in (dir_after / "genomes").glob("*.pkl")]
+    assert len(remaining) == 1 and remaining[0] != old_shard_2
+    assert set(fresh2.load_genomes()) == {"new"}
+
+
+def test_sharded_missing_or_corrupted_shard_raises_state_corrupted_error(tmp_path):
+    """清单引用的分片缺失、损坏或 run_id 不匹配时应抛 StateCorruptedError。"""
+    state_dir = tmp_path / "state"
+    repo = FileRepository(str(state_dir))
+    repo.save_genomes({"G00001": Genome(genome_id="G00001", file_path="a.faa")})
+    shard_path = next((state_dir / "genomes").glob("*.pkl"))
+
+    # 1. 分片损坏
+    shard_path.write_bytes(b"corrupted shard bytes")
+    with pytest.raises(StateCorruptedError):
+        FileRepository(str(state_dir)).load_genomes()
+
+    # 2. 分片 run_id 不一致
+    with gzip.open(shard_path, "wb") as fh:
+        pickle.dump(
+            {
+                "__schema_version__": FileRepository.SCHEMA_VERSION,
+                "__run_id__": "foreign-run-id",
+                "payload": Genome(genome_id="G00001", file_path="a.faa"),
+            },
+            fh,
+        )
+    with pytest.raises(StateCorruptedError):
+        FileRepository(str(state_dir)).load_genomes()
+
+    # 3. 分片缺失
+    shard_path.unlink()
+    with pytest.raises(StateCorruptedError):
+        FileRepository(str(state_dir)).load_genomes()
+
+
+def test_sharded_backward_compatible_with_legacy_monolithic_file_and_empty_dict(tmp_path):
+    """旧版单文件 genomes.pkl 仍可正常加载, 再次保存自动切换为分片; 空字典存取与只读模式正常。"""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    legacy_genome = Genome(genome_id="G00001", file_path="a.faa")
+    with gzip.open(state_dir / "genomes.pkl", "wb") as fh:
+        pickle.dump(
+            {
+                "__schema_version__": FileRepository.SCHEMA_VERSION,
+                "payload": {"G00001": legacy_genome},
+            },
+            fh,
+        )
+
+    reader = FileRepository(str(state_dir), read_only=True)
+    loaded = reader.load_genomes()
+    assert loaded["G00001"].genome_id == "G00001"
+    assert not (state_dir / "genomes").exists()
+
+    # 写入后自动转为分片布局
+    writer = FileRepository(str(state_dir))
+    writer.save_genomes(loaded)
+    assert len(list((state_dir / "genomes").glob("*.pkl"))) == 1
+    assert FileRepository(str(state_dir), read_only=True).load_genomes()["G00001"].genome_id == "G00001"
+
+    # 保存空字典应清理旧分片且保持 has_genomes() 为 True
+    writer.save_genomes({})
+    assert writer.has_genomes() is True
+    assert writer.load_genomes() == {}
+    assert list((state_dir / "genomes").glob("*.pkl")) == []
