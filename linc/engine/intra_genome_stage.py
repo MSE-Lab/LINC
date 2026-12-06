@@ -277,10 +277,11 @@ class IntraGenomeStage:
         best_avg = -1.0
         for member in members:
             neighbors = adjacency.get(member, {})
-            total = 0.0
-            for other in sorted(neighbors):
-                if other in member_set:
-                    total += neighbors[other][0]
+            total = sum(
+                neighbors[other][0]
+                for other in sorted(neighbors)
+                if other in member_set
+            )
             avg_identity = total / denominator
             if avg_identity > best_avg:
                 best_avg = avg_identity

@@ -399,8 +399,9 @@ def test_build_index_empty_genes_returns_none_without_calling_subprocess(monkeyp
     assert aligner.build_index([]) is None
 
 
-def test_index_exists_true_when_db_and_dbtype_files_present(tmp_path):
+def test_index_exists_true_when_db_and_dbtype_files_present(monkeypatch, tmp_path):
     # index_exists 应据此判断 --resume 时索引是否可用。
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mmseqs")
     db_path = os.path.join(str(tmp_path), "db")
     with open(db_path, "w", encoding="utf-8") as fh:
         fh.write("fake db")
@@ -411,8 +412,9 @@ def test_index_exists_true_when_db_and_dbtype_files_present(tmp_path):
     assert aligner.index_exists(db_path) is True
 
 
-def test_index_exists_false_when_index_files_missing(tmp_path):
+def test_index_exists_false_when_index_files_missing(monkeypatch, tmp_path):
     # 索引目录被手动删除(或从未建立)时应返回 False, 而不是让 search 子进程崩溃。
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mmseqs")
     db_path = os.path.join(str(tmp_path), "does_not_exist", "db")
     aligner = MMseqsAligner(MMseqsConfig(work_dir=_tmp_work_dir(tmp_path)))
     assert aligner.index_exists(db_path) is False

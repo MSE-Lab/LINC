@@ -1,5 +1,9 @@
 # LINC
 
+[![CI](https://github.com/MSE-Lab/LINC/actions/workflows/ci.yml/badge.svg)](https://github.com/MSE-Lab/LINC/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
 **LINC** (**L**arge-scale **I**ncremental **N**etwork-based **C**lustering) is a modern, high-performance bioinformatics framework for **incremental comparative genomics, Sequence Similarity Network (SSN) construction, ortholog family clustering (MCL)**, and **pan-genome analysis**.
 
 ---
