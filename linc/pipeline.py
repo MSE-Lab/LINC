@@ -102,6 +102,9 @@ class PipelineConfig:
     # 折叠式家族聚类: collapsed(默认)=高相似(>=cutoff_ii)成员折叠到代表上, 仅在代表图上 MCL 后再展开;
     # full_graph=全 SSN 上 MCL。语义参数, 纳入一致性校验。
     family_mode: str = "collapsed"
+    # 比对后端身份("mmseqs" / "diamond"), 纳入一致性校验, 防止 --resume/--append 静默切换比对器;
+    # None 表示未指定(兼容 Python API 直接构造或历史未记录该字段的 config.pkl)。
+    aligner_backend: Optional[str] = None
 
 
 @dataclass
@@ -244,15 +247,17 @@ class Pipeline:
             )
             return False
         current_config = asdict(self._config)
-        # `threads` 是纯性能参数(传给 mcl 的 `-te` 线程数), 不影响算法结果, 修改它不应被视为"参数不一致"而触发
-        # ConfigMismatchError/强制重算。
-        non_semantic_fields = {"threads", "dump_raw_hits"}
-        mismatched = {
-            key: (historical_config.get(key), current_config[key])
-            for key in current_config
-            if key not in non_semantic_fields
-            and historical_config.get(key) != current_config[key]
-        }
+        # 纯性能/调试参数(不影响算法结果), 修改它们不应触发 ConfigMismatchError 或强制重算。
+        non_semantic_fields = {"threads", "dump_raw_hits", "keep_intermediate"}
+        mismatched = {}
+        for key, cur_val in current_config.items():
+            if key in non_semantic_fields:
+                continue
+            hist_val = historical_config.get(key)
+            if key == "aligner_backend" and (hist_val is None or cur_val is None):
+                continue
+            if hist_val != cur_val:
+                mismatched[key] = (hist_val, cur_val)
         if not mismatched:
             return False
         detail = "; ".join(

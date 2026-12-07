@@ -613,6 +613,42 @@ def test_resume_crash_mid_way_does_not_prematurely_overwrite_config(tmp_path, mo
         retry_pipeline.resume([str(file_path)])
 
 
+def test_switching_aligner_backend_raises_config_mismatch_and_keep_intermediate_does_not(tmp_path):
+    """回归测试(B5): 切换 aligner_backend 必须触发 ConfigMismatchError, 而 keep_intermediate 属非语义参数不应触发。"""
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    file_path = input_dir / "g1.faa"
+    _write_fasta(str(file_path), [("x", "MKV"), ("y", "MKL")])
+
+    repo = FileRepository(str(tmp_path / "state"))
+    Pipeline(
+        aligner=MockAligner(),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=repo,
+        config=PipelineConfig(aligner_backend="mmseqs", keep_intermediate=False),
+    ).run([str(file_path)])
+
+    # 仅切换 keep_intermediate 不应触发 ConfigMismatchError
+    Pipeline(
+        aligner=MockAligner(),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=repo,
+        config=PipelineConfig(aligner_backend="mmseqs", keep_intermediate=True),
+    ).resume([str(file_path)])
+
+    # 切换 aligner_backend 必须触发 ConfigMismatchError
+    with pytest.raises(ConfigMismatchError, match="aligner_backend"):
+        Pipeline(
+            aligner=MockAligner(),
+            clustering_for_intra=UnionFindClustering(),
+            clustering_for_mcl=UnionFindClustering(),
+            repository=repo,
+            config=PipelineConfig(aligner_backend="diamond"),
+        ).resume([str(file_path)])
+
+
 def _run_base_then_prepare_append(tmp_path, edge_completion_mode):
     """先用 MockAligner 完整 run 一次基础数据集(指定 edge_completion_mode),
     并准备好待追加的文件, 返回 (repo, append_file)。"""

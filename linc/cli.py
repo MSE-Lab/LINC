@@ -957,6 +957,7 @@ def run(
             touch_evalue=touch_evalue,
             search_evalue=evalue,
             family_mode=family_mode,
+            aligner_backend=aligner_backend,
         )
         pipeline = Pipeline(
             aligner=aligner,
