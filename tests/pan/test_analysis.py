@@ -272,3 +272,56 @@ def test_failed_genome_excluded_from_pan_classification_denominator():
     assert data.counts["n_failed_genomes"] == 1
     assert data.family_category["OG0000000"] == "core"
     assert data.n_single_copy_core == 1
+
+
+def test_collapsed_members_not_counted_as_isolated_nodes():
+    """回归测试(B4): collapsed 模式下折叠到锚点的成员不得混入 n_isolated_nodes。"""
+    from linc.core.entities import (
+        Cluster,
+        GlobalRepresentativeLibrary,
+        IncrementalResult,
+    )
+
+    # 3 个基因组共 6 个基因: 4 个成员折叠到 2 个零度锚点(各成 3 成员家族), 0 条锚点间边
+    genomes = {
+        f"G{i}": Genome(
+            f"G{i}", f"/x/g{i}.faa",
+            [Gene(f"G{i}|a", f"G{i}", 100), Gene(f"G{i}|b", f"G{i}", 100)],
+            source_file_name=f"g{i}",
+        )
+        for i in (1, 2, 3)
+    }
+    lib = GlobalRepresentativeLibrary(
+        clusters=[
+            Cluster("C0", {"G1|a"}, {"G1|a", "G2|a", "G3|a"}, active=True),
+            Cluster("C1", {"G1|b"}, {"G1|b", "G2|b", "G3|b"}, active=True),
+        ],
+        gene_to_cluster={"G1|a": "C0", "G1|b": "C1"},
+    )
+    join_edges = {
+        SSNEdge("G1|a", "G2|a", 0.95, 0.95),
+        SSNEdge("G1|a", "G3|a", 0.95, 0.95),
+        SSNEdge("G1|b", "G2|b", 0.95, 0.95),
+        SSNEdge("G1|b", "G3|b", 0.95, 0.95),
+    }
+    join_res = IncrementalResult(global_lib=lib, ssn_edges=join_edges)
+    families = [
+        OrthologFamily("OG0000000", 1, {"G1|a", "G2|a", "G3|a"}),
+        OrthologFamily("OG0000001", 2, {"G1|b", "G2|b", "G3|b"}),
+    ]
+    state = LoadedState(
+        output_dir="/x",
+        genomes=genomes,
+        families=families,
+        complete_ssn=CompleteSSN(edges=set(), edge_completion_mode="representative_member"),
+        intra_results={},
+        join_result=join_res,
+        config={"family_mode": "collapsed", "cutoff_ii": 0.8, "cutoff_c": 0.5},
+        gene_id_to_original={g.gene_id: g.gene_id for gm in genomes.values() for g in gm.genes},
+        genome_id_to_name={gid: gm.source_file_name for gid, gm in genomes.items()},
+    )
+    data = analyze(state)
+    assert data.ssn["n_collapsed_genes"] == 4
+    assert data.ssn["n_graph_nodes"] == 2
+    assert data.ssn["n_isolated_nodes"] == 2
+    assert data.families["n_singleton"] == 0

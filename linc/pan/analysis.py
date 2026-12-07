@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Set, Tuple
 import networkx as nx
 
 from ..core.entities import GenomeStatus, OrthologFamily, SSNEdge, VALID_EDGE_WEIGHT_MODES
+from ..engine.collapse import compute_collapse_map
 from .loader import LoadedState
 
 logger = logging.getLogger(__name__)
@@ -245,7 +246,21 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
     # ---- 连通分量 + degree ----
     ssn_comp_of_gene, ssn_components = connected_components(edges)
     ssn_nodes = len(ssn_comp_of_gene)
-    n_isolated = n_genes - ssn_nodes
+    family_mode = config.get("family_mode", "collapsed")
+    collapsed_genes: Set[str] = set()
+    if family_mode == "collapsed" and join_result is not None:
+        collapsed_genes = set(
+            compute_collapse_map(
+                join_result,
+                intra_results,
+                float(config.get("cutoff_ii", 0.8)),
+                float(config.get("cutoff_c", 0.5)),
+            )
+        )
+    n_collapsed = len(collapsed_genes)
+    n_graph_nodes = max(0, n_genes - n_collapsed)
+    active_edge_nodes = len(set(ssn_comp_of_gene) - collapsed_genes) if collapsed_genes else ssn_nodes
+    n_isolated = max(0, n_graph_nodes - active_edge_nodes)
 
     degree: Dict[str, int] = {node: 0 for node in ssn_comp_of_gene}
     for edge in edges:
@@ -285,6 +300,8 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
 
     ssn_stats = {
         "n_nodes": ssn_nodes,
+        "n_graph_nodes": n_graph_nodes,
+        "n_collapsed_genes": n_collapsed,
         "n_edges": n_ssn_edges,
         "n_components": len(ssn_components),
         "density": _graph_density(ssn_nodes, n_ssn_edges),
@@ -300,7 +317,7 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
         "coverage": _min_median_max(coverages),
         "weight": _min_median_max(weights),
         "edge_completion_mode": ssn.edge_completion_mode if ssn is not None else None,
-        "family_mode": config.get("family_mode", "collapsed"),
+        "family_mode": family_mode,
     }
 
     # ---- families 聚合 ----
@@ -445,7 +462,7 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
         "largest_component_fraction": _ratio(largest_component_size, n_genes),
         "largest_family_size": family_sizes[0] if family_sizes else 0,
         "median_degree": median_degree,
-        "isolated_gene_fraction": _ratio(n_isolated, n_genes),
+        "isolated_gene_fraction": _ratio(n_isolated, n_graph_nodes),
         "cross_genome_edge_fraction": _ratio(n_cross_genome_edges, n_ssn_edges),
     }
 
