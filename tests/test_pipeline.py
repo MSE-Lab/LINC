@@ -402,9 +402,8 @@ def test_append_raises_config_mismatch_error_when_inflation_differs(tmp_path):
     assert "inflation" in str(exc_info.value)
 
 
-def test_resume_skips_config_check_with_warning_when_no_historical_config(tmp_path, caplog):
-    """历史 state 不存在 config.pkl(本次改动之前写入的旧版 state)时,
-    应仅打印 warning 并放行, 不阻断 resume(向后兼容)。"""
+def test_resume_raises_when_historical_config_missing(tmp_path):
+    """历史 state 缺失 config.pkl 时应直接抛出 ConfigMismatchError, 不再静默跳过校验。"""
     input_dir = tmp_path / "genomes"
     input_dir.mkdir()
     file_path = input_dir / "g1.faa"
@@ -414,7 +413,6 @@ def test_resume_skips_config_check_with_warning_when_no_historical_config(tmp_pa
     pipeline = _make_pipeline(repo)
     pipeline.run([str(file_path)])
 
-    # 模拟旧版 state(本次改动之前写入, 没有 config.pkl)。
     config_path = tmp_path / "state" / "config.pkl"
     assert config_path.exists()
     os.remove(config_path)
@@ -426,8 +424,8 @@ def test_resume_skips_config_check_with_warning_when_no_historical_config(tmp_pa
         repository=repo,
         config=PipelineConfig(cutoff_i=0.9),
     )
-    # 不应抛出 ConfigMismatchError(无法校验, 跳过)。
-    different_pipeline.resume([str(file_path)])
+    with pytest.raises(ConfigMismatchError, match="config.pkl"):
+        different_pipeline.resume([str(file_path)])
 
 
 def test_resume_detects_non_default_search_evalue(tmp_path):

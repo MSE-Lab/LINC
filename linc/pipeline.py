@@ -240,12 +240,10 @@ class Pipeline:
         """
         historical_config = self._repository.load_config()
         if historical_config is None:
-            logger.warning(
-                "No algorithm-parameter record (config.pkl) found in the historical state; "
-                "it may be a legacy state written before this check existed, so the "
-                "parameter consistency check was skipped."
+            raise ConfigMismatchError(
+                "--resume/--append failed: historical state is missing config.pkl; "
+                "delete linc_work under the -o directory and rerun a complete `linc run`."
             )
-            return False
         current_config = asdict(self._config)
         # 纯性能/调试参数(不影响算法结果), 修改它们不应触发 ConfigMismatchError 或强制重算。
         non_semantic_fields = {"threads", "dump_raw_hits", "keep_intermediate"}

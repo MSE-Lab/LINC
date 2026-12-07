@@ -9,15 +9,13 @@
 
 存储体积优化: 大规模(数百至上千基因组)场景下 `genomes`/`intra_results` 体积较大(前者存有全部基因序列, 后者存有 IntraGenomeStage
 全对全比对的原始结果以供下游复用), 为降低磁盘占用, 所有状态文件统一用 gzip 压缩写入(序列/比对结果等高重复度文本数据压缩比通常可达 3-4 倍),
-不改变数据结构本身。压缩级别固定为 `GZIP_COMPRESS_LEVEL`(默认 3, 低于 gzip 默认的 9): 级别 9 最慢而体积收益很小,
-降低级别可明显缩短大数据集下的落盘耗时, 读取不受级别影响。读取时优先按 gzip 解压, 若文件是未压缩的 pickle, 自动回退为直接 pickle 读取。
+不改变数据结构本身。压缩级别固定为 `GZIP_COMPRESS_LEVEL`(默认 1): 写入最快且压缩率与级别 3 基本持平, 读取不受级别影响。
 
 按基因组不可变分片存储: `genomes` 与 `intra_results` 按 `genome_id` 独立落盘为
 `state/genomes/<genome_id>.<tag>.pkl` 与 `state/intra_results/<genome_id>.<tag>.pkl`,
 原位置的 `genomes.pkl` / `intra_results.pkl` 只保存轻量清单(`{"__sharded__": True, "shards": {genome_id: filename}}`)。
 `--append` 增量保存时, 已加载且对象引用未变的历史基因组分片直接复用、零磁盘写入, 只写出新增基因组的新分片;
 `--force` 等场景重算同一 `genome_id` 时写入带新随机后缀的新分片, 绝不覆写提交前的旧分片, 清单原子切换后再清理不再被引用的旧分片。
-读取时若清单不含 `__sharded__` 标记, 自动按旧版单文件格式原样返回。
 
 多文件原子批量提交: `--append`需要一次性更新 genomes/intra_results/join_result/complete_ssn/families/config多个状态文件,
 单个文件的写入虽然原子, 但文件之间没有整体原子性, 中途崩溃会留下"新旧混杂"的 state(例如 genomes 已含新基因组, intra/join 仍是旧的, 之后--resume
@@ -90,10 +88,10 @@ class FileRepository:
     # schema 版本控制: 每次给任意持久化 dataclass(GenomeIntraResult/IncrementalResult/CompleteSSN
     # 等)新增/删除/改变语义的字段时, 必须手动递增此常量。`_save()` 会把该版本号与实际数据一并写入每个 pickle 文件; `_load()` 读取时校验版本号, 不匹配则抛出
     # `SchemaVersionMismatchError`, 而不是让程序在下游某个随机位置因缺字段抛出语义不清的 `AttributeError`。
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
 
-    # 状态文件 gzip 压缩级别(1-9): 3 在速度与体积之间折中, 比 gzip 默认的 9 快数倍, 文件只略大。只影响写入, 读取不受影响, 不改变数据内容。
-    GZIP_COMPRESS_LEVEL = 3
+    # 状态文件 gzip 压缩级别(1-9): 1 写入最快且体积与 3 基本持平。只影响写入, 读取不受影响, 不改变数据内容。
+    GZIP_COMPRESS_LEVEL = 1
 
     _FILES = {
         "genomes": "genomes.pkl",
@@ -261,14 +259,17 @@ class FileRepository:
         return manifest, new_cache
 
     def _load_sharded(self, key: str) -> Optional[Dict[str, Any]]:
-        """加载分片键对应的字典; 读取到旧版单文件格式时直接原样返回。"""
+        """加载分片键对应的字典; 要求清单符合分片格式。"""
         manifest_path = self._path(key)
         payload = self._load_file(manifest_path)
         if payload is None:
             return None
         shards = self._extract_shard_map(payload, manifest_path)
         if shards is None:
-            return payload
+            raise StateCorruptedError(
+                f"Expected sharded state manifest for {key} in {manifest_path}; "
+                f"delete linc_work and rerun from scratch."
+            )
 
         shard_dir = self._shard_dir(key)
         result: Dict[str, Any] = {}
@@ -454,24 +455,16 @@ class FileRepository:
         ) from exc
 
     def _load_file(self, path: str) -> Any:
-        """读取并反序列化单个状态文件; 文件不存在返回 None。
+        """读取并反序列化单个 gzip+pickle 状态文件; 文件不存在返回 None。
 
-        - 先按 gzip+pickle(当前格式)读取;
-        - 若不是 gzip(`gzip.BadGzipFile`), 视为未压缩的
-          pickle, 回退按原始 pickle 读取, 不算损坏;
-        - 其余任何反序列化失败(包括回退读取失败)一律视为损坏, 抛
-          `StateCorruptedError`;
-        - 读出后交给 `_unwrap_schema` 校验 schema 版本与 run_id 并剥离包装。
+        反序列化失败一律视为损坏并抛出 `StateCorruptedError`,
+        读出后交给 `_unwrap_schema` 校验 schema 版本与 run_id 并剥离包装。
         """
         if not os.path.exists(path):
             return None
         try:
-            try:
-                with gzip.open(path, "rb") as fh:
-                    raw = pickle.load(fh)
-            except gzip.BadGzipFile:
-                with open(path, "rb") as fh:
-                    raw = pickle.load(fh)
+            with gzip.open(path, "rb") as fh:
+                raw = pickle.load(fh)
         except Exception as exc:
             self._raise_corrupted(path, exc)
         return self._unwrap_schema(raw, path)
@@ -482,46 +475,43 @@ class FileRepository:
         return self._load_file(self._path(key))
 
     def _unwrap_schema(self, raw: Any, path: str) -> Any:
-        """校验并剥离 schema 版本标记。
+        """校验并剥离 schema 版本标记与 run_id。
 
-        - 带有 `__schema_version__` 标记(新格式): 版本号
-          必须与当前 `SCHEMA_VERSION` 一致, 否则抛出 `SchemaVersionMismatchError`。
-        - 不带标记(无版本概念的旧文件): 向后兼容, 仅打印
-          warning 并原样返回数据, 不报错。
+        要求每个状态文件均带有 `__schema_version__` 信封且版本与当前
+        `SCHEMA_VERSION` 一致, 否则抛出 `SchemaVersionMismatchError`。
         """
-        if isinstance(raw, dict) and "__schema_version__" in raw and "payload" in raw:
-            version = raw["__schema_version__"]
-            if version != self.SCHEMA_VERSION:
-                raise SchemaVersionMismatchError(
-                    f"Incompatible state file version: {path} has schema_version={version}, "
-                    f"but the current code requires schema_version={self.SCHEMA_VERSION}; this "
-                    f"usually happens when linc_work/state/ was not regenerated after a code "
-                    f"upgrade. Delete that directory and run again from scratch (completed "
-                    f"progress will be lost)."
-                )
-            file_run_id = raw.get("__run_id__")
-            expected_run_id = (
-                self._peek_run_id() if self._read_only else self._get_or_create_run_id()
+        if not (isinstance(raw, dict) and "__schema_version__" in raw and "payload" in raw):
+            raise SchemaVersionMismatchError(
+                f"State file {path} is missing the required schema_version envelope "
+                f"(expected schema_version={self.SCHEMA_VERSION}); delete linc_work "
+                f"and run again from scratch."
             )
-            if (
-                file_run_id is not None
-                and expected_run_id is not None
-                and file_run_id != expected_run_id
-            ):
-                raise StateCorruptedError(
-                    f"State file comes from a different run: {path} has run_id={file_run_id}, "
-                    f"which does not match run_id={expected_run_id} of the current linc_work/state/; "
-                    f"this usually means files in the state directory were replaced or copied in "
-                    f"from elsewhere. Delete linc_work and run again from scratch; do not mix "
-                    f"state files from different runs."
-                )
-            return raw["payload"]
-        logger.warning(
-            "State file %s has no schema_version marker (legacy file written before "
-            "versioning was introduced); using it as-is without a compatibility check.",
-            path,
+        version = raw["__schema_version__"]
+        if version != self.SCHEMA_VERSION:
+            raise SchemaVersionMismatchError(
+                f"Incompatible state file version: {path} has schema_version={version}, "
+                f"but the current code requires schema_version={self.SCHEMA_VERSION}; this "
+                f"usually happens when linc_work/state/ was not regenerated after a code "
+                f"upgrade. Delete that directory and run again from scratch (completed "
+                f"progress will be lost)."
+            )
+        file_run_id = raw.get("__run_id__")
+        expected_run_id = (
+            self._peek_run_id() if self._read_only else self._get_or_create_run_id()
         )
-        return raw
+        if (
+            file_run_id is not None
+            and expected_run_id is not None
+            and file_run_id != expected_run_id
+        ):
+            raise StateCorruptedError(
+                f"State file comes from a different run: {path} has run_id={file_run_id}, "
+                f"which does not match run_id={expected_run_id} of the current linc_work/state/; "
+                f"this usually means files in the state directory were replaced or copied in "
+                f"from elsewhere. Delete linc_work and run again from scratch; do not mix "
+                f"state files from different runs."
+            )
+        return raw["payload"]
 
     def _exists(self, key: str) -> bool:
         return os.path.exists(self._path(key))
