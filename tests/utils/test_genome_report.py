@@ -147,6 +147,9 @@ def test_failed_genome_has_empty_intra_columns_and_failed_flag():
         assert failed[column] is None
     assert failed["n_families"] == 0
     assert failed["processing_rank"] is None
+    # 回归测试(B3): 仅 G1 加载成功、G2 失败时, 覆盖 G1 的 2 成员家族仍是 core(1/1), 不被 G2 拉成 shell(1/2)
+    assert rows["G1"]["genes_core"] == 2
+    assert rows["G1"]["genes_shell"] == 0
 
 
 def test_missing_processing_order_falls_back_to_id_order():

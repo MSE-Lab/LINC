@@ -251,3 +251,24 @@ def test_analyze_and_tsv_respect_custom_edge_weight_alpha(tmp_path):
     edge_lines = (tmp_path / "ssn_edges.tsv").read_text(encoding="utf-8").strip().splitlines()
     exported_weight = float(edge_lines[1].split("\t")[5])
     assert abs(exported_weight - 0.82) < 1e-9
+
+
+def test_failed_genome_excluded_from_pan_classification_denominator():
+    """回归测试(B3): 新增一个 FAILED 基因组不得把既有 core 家族降级为 shell。"""
+    from linc.core.entities import GenomeStatus
+
+    state = _make_state()
+    for gm in state.genomes.values():
+        gm.status = GenomeStatus.LOADED
+    state.genomes["G00004"] = Genome(
+        genome_id="G00004", file_path="/x/bad.faa", genes=[],
+        status=GenomeStatus.FAILED, source_file_name="bad",
+    )
+    state.genome_id_to_name["G00004"] = "bad"
+
+    data = analyze(state)
+    assert data.counts["n_genomes"] == 3
+    assert data.counts["n_submitted_genomes"] == 4
+    assert data.counts["n_failed_genomes"] == 1
+    assert data.family_category["OG0000000"] == "core"
+    assert data.n_single_copy_core == 1

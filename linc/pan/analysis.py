@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Set, Tuple
 
 import networkx as nx
 
-from ..core.entities import OrthologFamily, SSNEdge, VALID_EDGE_WEIGHT_MODES
+from ..core.entities import GenomeStatus, OrthologFamily, SSNEdge, VALID_EDGE_WEIGHT_MODES
 from .loader import LoadedState
 
 logger = logging.getLogger(__name__)
@@ -47,6 +47,8 @@ def classify_family(n_genomes_present: int, n_total_genomes: int, n_members: int
     """
     if n_members == 1:
         return "singleton"
+    if n_total_genomes <= 0:
+        return "cloud"
     ratio = n_genomes_present / n_total_genomes
     if ratio >= 0.99:
         return "core"
@@ -192,9 +194,13 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
     join_result = state.join_result
     config = state.config
 
-    genome_ids = sorted(genomes.keys())
+    all_genome_ids = sorted(genomes.keys())
+    genome_ids = [
+        gid for gid in all_genome_ids if genomes[gid].status != GenomeStatus.FAILED
+    ]
     n_genomes = len(genome_ids)
-    n_genes = sum(len(g.genes) for g in genomes.values())
+    n_failed_genomes = len(all_genome_ids) - n_genomes
+    n_genes = sum(len(genomes[gid].genes) for gid in genome_ids)
 
     gene_to_genome = build_gene_to_genome(genomes)
     gene_to_family = build_gene_to_family(families)
@@ -222,6 +228,8 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
 
     counts = {
         "n_genomes": n_genomes,
+        "n_submitted_genomes": len(all_genome_ids),
+        "n_failed_genomes": n_failed_genomes,
         "n_genes": n_genes,
         "n_local_clusters": n_local_clusters,
         "n_local_representatives": n_local_representatives,
@@ -525,7 +533,10 @@ def write_tsvs(state: LoadedState, data: ReportData, report_dir: str) -> List[st
     os.makedirs(report_dir, exist_ok=True)
     written: List[str] = []
 
-    genome_ids = sorted(state.genomes.keys())
+    genome_ids = [
+        gid for gid in sorted(state.genomes.keys())
+        if state.genomes[gid].status != GenomeStatus.FAILED
+    ]
     genome_names = [state.genome_id_to_name.get(gid, gid) for gid in genome_ids]
 
     # 1. presence_absence_matrix.tsv(行=family, 列=基因组, 值=拷贝数)

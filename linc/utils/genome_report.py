@@ -4,8 +4,8 @@
 再原子写成 TSV。不产生任何比对或聚类副作用, 也不影响任何运行结果。
 
 口径说明:
-- 核心/壳层/云等分类复用 `linc.pan.analysis.classify_family`, 按基因数累加, 总基因组数取 state 里全部基因组
-  (含加载失败者), 与 `linc pan` 的 `per_genome_breakdown.tsv` 一致, 两边数字能对上。
+- 核心/壳层/云等分类复用 `linc.pan.analysis.classify_family`, 按基因数累加, 总基因组数仅计
+  有效基因组(排除加载失败者), 与 `linc pan` 的分类口径一致; 失败基因组仍保留在表中供质量审计。
 - `families_first_seen`: 按 Order-D 处理顺序, 把每个家族记在"最先出现它的基因组"名下。它表示该基因组在处理顺序里新带来了
   多少个家族, 并不等价于"全局簇由谁创建"(MCL 拆分与簇合并会改变家族边界), 且依赖处理顺序。
 - `flags` 只做提示, 阈值见下方命名常量。
@@ -57,7 +57,9 @@ def build_genome_report(
 ) -> List[Dict[str, object]]:
     """返回按 genome_id 排序的行字典列表(列见 `COLUMNS`); 缺失的数值列为 None。"""
     genome_ids = sorted(genomes.keys())
-    n_total_genomes = len(genome_ids)
+    n_valid_genomes = sum(
+        1 for g in genomes.values() if g.status != GenomeStatus.FAILED
+    )
     gene_to_genome = build_gene_to_genome(genomes)
 
     # 顺序: Order-D 处理顺序在前, 不在其中的基因组(如加载失败)按 id 排在后面, 保证首次出现的归属完全确定。
@@ -86,7 +88,7 @@ def build_genome_report(
             copy_counts[gid] = copy_counts.get(gid, 0) + 1
         if not copy_counts:
             continue
-        category = classify_family(len(copy_counts), n_total_genomes, sum(copy_counts.values()))
+        category = classify_family(len(copy_counts), n_valid_genomes, sum(copy_counts.values()))
         for gid, count in copy_counts.items():
             entry = stats[gid]
             entry["n_genes_in_families"] += count
