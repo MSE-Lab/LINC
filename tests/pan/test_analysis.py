@@ -229,3 +229,25 @@ def test_mcl_components_tsv_aligns_with_family_component_ids(tmp_path):
         ["2", "2", "1", "OG0000001"],
         ["3", "1", "1", "OG0000002"],
     ]
+
+
+def test_analyze_and_tsv_respect_custom_edge_weight_alpha(tmp_path):
+    """回归测试(B2): weighted_sum 模式下报告与 ssn_edges.tsv 应使用 config.edge_weight_alpha。"""
+    state = _make_state()
+    state.complete_ssn = CompleteSSN(
+        edges={SSNEdge("G00001|g0", "G00002|g0", 0.9, 0.5, 100)},
+        edge_completion_mode="full",
+    )
+    state.config = {
+        "family_mode": "full_graph",
+        "edge_weight_mode": "identity_coverage_weighted",
+        "edge_weight_alpha": 0.8,
+    }
+    data = analyze(state)
+    # 0.8 * 0.9 + 0.2 * 0.5 = 0.82 (默认 alpha=0.5 时会错算成 0.70)
+    assert abs(data.ssn["weight"]["median"] - 0.82) < 1e-9
+
+    write_tsvs(state, data, str(tmp_path))
+    edge_lines = (tmp_path / "ssn_edges.tsv").read_text(encoding="utf-8").strip().splitlines()
+    exported_weight = float(edge_lines[1].split("\t")[5])
+    assert abs(exported_weight - 0.82) < 1e-9

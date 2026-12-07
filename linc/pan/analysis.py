@@ -179,6 +179,10 @@ def _edge_weight_mode(config: Dict[str, Any]) -> str:
     return mode if mode in VALID_EDGE_WEIGHT_MODES else "identity_x_coverage"
 
 
+def _edge_weight_alpha(config: Dict[str, Any]) -> float:
+    return float(config.get("edge_weight_alpha", 0.5))
+
+
 def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
     """从 LoadedState 计算全部统计, 返回 ReportData。"""
     genomes = state.genomes
@@ -266,9 +270,10 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
     )
 
     weight_mode = _edge_weight_mode(config)
+    weight_alpha = _edge_weight_alpha(config)
     identities = [e.identity for e in edges]
     coverages = [e.coverage for e in edges]
-    weights = [e.weight(weight_mode) for e in edges]
+    weights = [e.weight(weight_mode, weight_alpha) for e in edges]
 
     ssn_stats = {
         "n_nodes": ssn_nodes,
@@ -580,11 +585,12 @@ def write_tsvs(state: LoadedState, data: ReportData, report_dir: str) -> List[st
     rows = []
     if state.complete_ssn is not None:
         weight_mode = _edge_weight_mode(state.config)
+        weight_alpha = _edge_weight_alpha(state.config)
         for e in sorted(state.complete_ssn.edges, key=lambda e: (e.source, e.target)):
             same = data.gene_to_family.get(e.source) == data.gene_to_family.get(e.target)
             rows.append([
                 _original(e.source, state), _original(e.target, state),
-                e.identity, e.coverage, e.bitscore, e.weight(weight_mode),
+                e.identity, e.coverage, e.bitscore, e.weight(weight_mode, weight_alpha),
                 "yes" if same else "no",
             ])
     _write_tsv(os.path.join(report_dir, "ssn_edges.tsv"),
