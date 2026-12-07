@@ -2,9 +2,10 @@
 .DS_Store
 
 # 忽略测试用输入fasta文件和文件夹
-/fasta
-*.fasta
-*.fas
+#/testdatasets
+#*.fasta
+#*.fas
+#*.faa
 
 # Python 编译/缓存产物
 __pycache__/
