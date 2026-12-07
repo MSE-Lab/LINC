@@ -618,6 +618,35 @@ def test_without_initial_touching_map_behaviour_is_unchanged():
     assert set(result.touching_map) == {"g2"}
 
 
+def test_in_batch_touching_entries_are_remapped_after_merge():
+    """回归测试(B6b): 当批新增基因组记录的旧簇 id 在同批后续合并失效时也应重映射到现役簇。"""
+    lib, a, b = _historical_lib_with_two_clusters()
+    # g3 含 1 条基因, 同时命中旧簇 0 与 1 并将二者合并成一个新簇;
+    # g3 基因数更多会先按 Order-D 处理, 因此让 g2(弱接触)含 2 条基因先于 g3 处理。
+    g2_x, g2_y = _gene("g2", 1, length=100), _gene("g2", 2, length=100)
+    g3_c = _gene("g3", 1, length=100)
+    genome_2, intra_2 = _make_genome_and_intra("g2", [g2_x, g2_y], [g2_x.gene_id, g2_y.gene_id])
+    genome_3, intra_3 = _make_genome_and_intra("g3", [g3_c], [g3_c.gene_id])
+
+    aligner = MockAligner()
+    # g2 仅弱接触 cluster_0 (identity=0.3 < cutoff_i=0.5)
+    aligner.set_result(a.gene_id, g2_x.gene_id, _result(a, g2_x, 0.3))
+    # g3 同时强命中 cluster_0 和 cluster_1, 合并二者为新簇
+    aligner.set_result(a.gene_id, g3_c.gene_id, _result(a, g3_c, 0.95))
+    aligner.set_result(b.gene_id, g3_c.gene_id, _result(b, g3_c, 0.95))
+
+    result = _stage(aligner, cutoff_i=0.5, cutoff_ii=0.8).run(
+        {"g2": genome_2, "g3": genome_3},
+        {"g2": intra_2, "g3": intra_3},
+        initial_global_lib=lib,
+        initial_cluster_counter=2,
+    )
+
+    [merged] = [cl for cl in result.global_lib.clusters if cl.active]
+    assert result.touching_map["g2"] == {merged.cluster_id}
+    assert result.touching_map["g3"] == {merged.cluster_id}
+
+
 
 # ---------------------------------------------------------------- 逐基因组统计(genome_stats)
 

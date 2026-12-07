@@ -107,8 +107,8 @@ class GlobalJoinStage:
         本次运行将在历史全局库基础上继续处理 `genomes`/`intra_results`(通常仅为新追加的基因组), 而不是从空库开始; 省略时保持原有行为(从空库开始, 向后兼容)。
 
         `initial_touching_map`: 历史 `IncrementalResult.touching_map`。传入时, 本次新记录的接触关系会与之合并, 避免 append
-        丢失历史基因组的接触记录。历史条目里的簇 id若已在本次或此前的合并中失效(active=False), 会在全部基因组处理完后用"该旧簇的代表基因 -> 现役簇"重映射;
-        只重映射继承来的历史条目, 本次新记录的条目保持原样(范围 A)。省略时只记录本次的接触关系。
+        丢失历史基因组的接触记录。全部基因组处理完后, 历史条目与当批条目中因簇合并失效(active=False)的簇 id 都会统一通过
+        "旧簇代表基因 -> 现役簇"重映射到现役簇。省略时只记录并重映射本次的接触关系。
         """
         order = self._order_d_sort(intra_results)
         logger.debug("Order-D processing order: %s", order)
@@ -165,8 +165,10 @@ class GlobalJoinStage:
                 )
             )
 
-        if inherited_touching:
-            self._merge_inherited_touching(inherited_touching, global_lib)
+        for genome_id, cluster_ids in inherited_touching.items():
+            self._touching_map[genome_id].update(cluster_ids)
+        if self._touching_map:
+            self._remap_touching_map(global_lib)
 
         result = IncrementalResult(
             global_lib=global_lib,
@@ -183,22 +185,17 @@ class GlobalJoinStage:
         )
         return result
 
-    def _merge_inherited_touching(
-        self,
-        inherited: Dict[str, Set[str]],
-        global_lib: GlobalRepresentativeLibrary,
-    ) -> None:
-        """把继承来的历史 touching_map 重映射到现役簇后并入 self._touching_map。
+    def _remap_touching_map(self, global_lib: GlobalRepresentativeLibrary) -> None:
+        """把 touching_map(含历史继承与当批记录)中因合并失效的簇 id 统一重映射到现役簇。
 
-        簇 id 失效(被合并后 active=False)时, `merge_clusters` 会把旧簇每个
-        代表基因在 `gene_to_cluster` 中改指新簇, 且旧簇的 `representative_ids`
-        保留, 因此取旧簇任一代表(按字典序取最小, 保证确定性)反查即可得到
-        现役簇; 链式合并同样成立。解析不到时保留原 id, 由 SSNBuilderStage
-        照旧跳过。多个旧簇并入同一新簇时 Set 自然去重。
+        簇 id 失效(active=False)时, `merge_clusters` 会把旧簇每个代表基因在
+        `gene_to_cluster` 中改指新簇且保留旧簇 `representative_ids`, 按字典序取
+        最小代表反查即可得到现役簇(链式合并同样成立); 解析不到时保留原 id。
         """
         cluster_by_id: Dict[str, object] = {c.cluster_id: c for c in global_lib.clusters}
         n_remapped = 0
-        for genome_id, cluster_ids in inherited.items():
+        for genome_id, cluster_ids in self._touching_map.items():
+            remapped: Set[str] = set()
             for cluster_id in cluster_ids:
                 cluster = cluster_by_id.get(cluster_id)
                 resolved = cluster_id
@@ -211,11 +208,12 @@ class GlobalJoinStage:
                             break
                     if resolved != cluster_id:
                         n_remapped += 1
-                self._touching_map[genome_id].add(resolved)
+                remapped.add(resolved)
+            self._touching_map[genome_id] = remapped
         if n_remapped:
             logger.debug(
-                "%d invalidated cluster record(s) in the inherited touching_map were remapped "
-                "to active clusters", n_remapped
+                "%d invalidated cluster record(s) in touching_map were remapped to active clusters",
+                n_remapped,
             )
 
     def _dump_hits(self, hits: List[AlignmentResult], tag: str) -> None:
