@@ -231,11 +231,11 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
     }
 
     # ---- 连通分量 + degree ----
-    comp_of_gene, components = connected_components(edges)
-    ssn_nodes = len(comp_of_gene)
+    ssn_comp_of_gene, ssn_components = connected_components(edges)
+    ssn_nodes = len(ssn_comp_of_gene)
     n_isolated = n_genes - ssn_nodes
 
-    degree: Dict[str, int] = {node: 0 for node in comp_of_gene}
+    degree: Dict[str, int] = {node: 0 for node in ssn_comp_of_gene}
     for edge in edges:
         if edge.source in degree:
             degree[edge.source] += 1
@@ -243,6 +243,19 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
             degree[edge.target] += 1
     degree_values = sorted(degree.values())
     median_degree = _median(degree_values)
+
+    # 家族连通分量映射: 复用 FamilyRefineStage 持久化的 component_id, 保证
+    # mcl_components.tsv / top_components / charts 与家族编号口径一致且涵盖孤立分量。
+    if families:
+        components: Dict[int, Set[str]] = {}
+        comp_of_gene: Dict[str, int] = {}
+        for fam in families:
+            bucket = components.setdefault(fam.component_id, set())
+            bucket.update(fam.member_genes)
+            for gene_id in fam.member_genes:
+                comp_of_gene[gene_id] = fam.component_id
+    else:
+        comp_of_gene, components = ssn_comp_of_gene, ssn_components
 
     def _cross_genome(edge: SSNEdge) -> bool:
         return gene_to_genome.get(edge.source) != gene_to_genome.get(edge.target)
@@ -260,7 +273,7 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
     ssn_stats = {
         "n_nodes": ssn_nodes,
         "n_edges": n_ssn_edges,
-        "n_components": len(components),
+        "n_components": len(ssn_components),
         "density": _graph_density(ssn_nodes, n_ssn_edges),
         "n_isolated_nodes": n_isolated,
         "cross_genome_edge_fraction": _ratio(n_cross_genome_edges, n_ssn_edges),
