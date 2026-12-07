@@ -466,9 +466,14 @@ class Pipeline:
             load_stage = GenomeLoadStage()
             genomes = load_stage.run(genome_files)
             self._load_events = list(load_stage.quality_events)
-        # 签名与 genomes 同批原子提交, 避免只落其一导致 --resume 状态不自洽。
+        # 签名、genomes 与初始语义配置同批原子提交, 避免首次运行在 intra/join 中途中断后
+        # 缺失 config.pkl, 导致后续 --resume 更换参数时静默复用旧参数缓存。
         self._repository.commit_state_batch(
-            {"input_signature": input_signature, "genomes": genomes}
+            {
+                "input_signature": input_signature,
+                "genomes": genomes,
+                "config": asdict(self._config),
+            }
         )
 
         loaded_genomes = self._loaded_only(genomes)
@@ -547,7 +552,8 @@ class Pipeline:
         if forced_override or not repo.has_intra_results():
             with _timed(stage_seconds, "intra"):
                 intra_results = self._run_intra(loaded_genomes)
-                repo.save_intra_results(intra_results)
+                if not forced_override:
+                    repo.save_intra_results(intra_results)
         else:
             intra_results = repo.load_intra_results()
             self._check_genome_indexes(intra_results)
@@ -555,7 +561,8 @@ class Pipeline:
         if forced_override or not repo.has_join_result():
             with _timed(stage_seconds, "join"):
                 join_result = self._run_join(loaded_genomes, intra_results)
-                repo.save_join_result(join_result)
+                if not forced_override:
+                    repo.save_join_result(join_result)
         else:
             join_result = repo.load_join_result()
 
@@ -577,7 +584,8 @@ class Pipeline:
                 complete_ssn = self._run_ssn(
                     loaded_genomes, intra_results, join_result, collapse_map
                 )
-                repo.save_complete_ssn(complete_ssn)
+                if not forced_override:
+                    repo.save_complete_ssn(complete_ssn)
             stage_seconds["ssn"] = round(stage_seconds["ssn"] + collapse_seconds, 3)
         else:
             complete_ssn = repo.load_complete_ssn()
@@ -587,12 +595,24 @@ class Pipeline:
                 families = self._run_family(
                     complete_ssn, intra_results, join_result, collapse_map
                 )
-                repo.save_families(families)
+                if not forced_override:
+                    repo.save_families(families)
         else:
             families = repo.load_families()
 
-        # 待全部 Stage 产出都已成功落盘(或确认复用历史缓存无误)后才保存本次参数, 避免中途崩溃导致 config.pkl 与实际落盘的 Stage 结果不一致。
-        repo.save_config(asdict(self._config))
+        # forced_override 时所有重算阶段与新 config 同批原子提交, 中途崩溃绝不污染磁盘上的旧阶段缓存。
+        if forced_override:
+            repo.commit_state_batch(
+                {
+                    "intra_results": intra_results,
+                    "join_result": join_result,
+                    "complete_ssn": complete_ssn,
+                    "families": families,
+                    "config": asdict(self._config),
+                }
+            )
+        else:
+            repo.save_config(asdict(self._config))
 
         return PipelineResult(
             genomes=genomes,

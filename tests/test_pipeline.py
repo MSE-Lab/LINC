@@ -649,6 +649,82 @@ def test_switching_aligner_backend_raises_config_mismatch_and_keep_intermediate_
         ).resume([str(file_path)])
 
 
+def test_initial_run_crash_after_intra_blocks_mismatched_resume(tmp_path, monkeypatch):
+    """回归测试(B6a): 首次 run() 在 intra 后中断, config.pkl 已落盘, 改参 --resume 必须报错。"""
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    file_path = input_dir / "g1.faa"
+    _write_fasta(str(file_path), [("x", "MKV"), ("y", "MKL")])
+
+    repo = FileRepository(str(tmp_path / "state"))
+    first = Pipeline(
+        aligner=MockAligner(),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=repo,
+        config=PipelineConfig(cutoff_i=0.5),
+    )
+    monkeypatch.setattr(first, "_run_join", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.raises(RuntimeError, match="boom"):
+        first.run([str(file_path)])
+
+    # 改用不同 cutoff_i 恢复时, 必须检测到参数不一致而不是复用旧 intra 缓存
+    with pytest.raises(ConfigMismatchError, match="cutoff_i"):
+        Pipeline(
+            aligner=MockAligner(),
+            clustering_for_intra=UnionFindClustering(),
+            clustering_for_mcl=UnionFindClustering(),
+            repository=repo,
+            config=PipelineConfig(cutoff_i=0.9),
+        ).resume([str(file_path)])
+
+
+def test_forced_resume_crash_preserves_historical_intra_cache(tmp_path, monkeypatch):
+    """回归测试(B6a): --force 重算在 join 崩溃时不得覆写磁盘上已有的历史 intra_results。"""
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    file_path = input_dir / "g1.faa"
+    _write_fasta(str(file_path), [("x", "MKVAAAA"), ("y", "MKVAAAA")])
+
+    repo = FileRepository(str(tmp_path / "state"))
+    # MockAligner 给同基因组 (x, y) 构造固定 0.7 的 hit: cutoff_i=0.5 成 1 簇, 0.9 成 2 簇
+    from linc.core.entities import AlignmentResult
+
+    class FixedAligner(MockAligner):
+        def search(self, query, index, tag=None, self_search=False):
+            ids = [g.gene_id for g in query]
+            if len(ids) == 2:
+                return [
+                    AlignmentResult(ids[0], ids[1], 0.7, 1.0, 1.0, 1e-10, 100.0, 7, 7, 7),
+                    AlignmentResult(ids[1], ids[0], 0.7, 1.0, 1.0, 1e-10, 100.0, 7, 7, 7),
+                ]
+            return []
+
+    Pipeline(
+        aligner=FixedAligner(),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=repo,
+        config=PipelineConfig(cutoff_i=0.5),
+    ).run([str(file_path)])
+    hist_n_clusters = next(iter(repo.load_intra_results().values())).n_clusters
+    assert hist_n_clusters == 1
+
+    forced = Pipeline(
+        aligner=FixedAligner(),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=repo,
+        config=PipelineConfig(cutoff_i=0.9),
+    )
+    monkeypatch.setattr(forced, "_run_join", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.raises(RuntimeError, match="boom"):
+        forced.resume([str(file_path)], force=True)
+
+    # 崩溃后磁盘上的历史 intra_results 仍为原 0.5 产生的 1 簇, 未被 0.9 覆盖
+    assert next(iter(repo.load_intra_results().values())).n_clusters == 1
+
+
 def _run_base_then_prepare_append(tmp_path, edge_completion_mode):
     """先用 MockAligner 完整 run 一次基础数据集(指定 edge_completion_mode),
     并准备好待追加的文件, 返回 (repo, append_file)。"""
