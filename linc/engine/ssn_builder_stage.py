@@ -203,23 +203,34 @@ class SSNBuilderStage:
                                 source_length=source_length, target_length=target_length,
                             ))
 
-                if include_member_member:
-                    members = sorted(local_cluster.member_ids)
-                    for i, gene_a in enumerate(members):
-                        for gene_b in members[i + 1:]:
-                            hit = pair_lookup.get(frozenset((gene_a, gene_b)))
-                            if hit is not None and passes_inclusion_cutoff(
-                                hit, self._cutoff_i, self._cutoff_c, self._cov_mode
-                            ):
-                                source_length, target_length = SSNBuilderStage._lengths_for(
-                                    hit, gene_a
-                                )
-                                edges.add(SSNEdge(
-                                    source=gene_a, target=gene_b,
-                                    identity=hit.identity, coverage=hit.coverage,
-                                    bitscore=hit.bitscore,
-                                    source_length=source_length, target_length=target_length,
-                                ))
+            if include_member_member:
+                # 直接遍历 pair_lookup 已有命中边并按 local_cluster 归属 O(1) 过滤, 消除 O(k^2) 成员对枚举。
+                gene_to_local = {
+                    gid: local_cluster.cluster_id
+                    for local_cluster in intra.local_clusters
+                    if not local_cluster.is_orphan
+                    for gid in local_cluster.member_ids
+                }
+                for hit in pair_lookup.values():
+                    cid = gene_to_local.get(hit.query_id)
+                    if cid is None or cid != gene_to_local.get(hit.subject_id):
+                        continue
+                    if not passes_inclusion_cutoff(
+                        hit, self._cutoff_i, self._cutoff_c, self._cov_mode
+                    ):
+                        continue
+                    gene_a, gene_b = (
+                        (hit.query_id, hit.subject_id)
+                        if hit.query_id < hit.subject_id
+                        else (hit.subject_id, hit.query_id)
+                    )
+                    source_length, target_length = SSNBuilderStage._lengths_for(hit, gene_a)
+                    edges.add(SSNEdge(
+                        source=gene_a, target=gene_b,
+                        identity=hit.identity, coverage=hit.coverage,
+                        bitscore=hit.bitscore,
+                        source_length=source_length, target_length=target_length,
+                    ))
 
     def _complete_cross_genome_member_edges(
         self,
@@ -287,6 +298,7 @@ class SSNBuilderStage:
         # 基因集合(从"按基因组对"改为"按 target 基因组"聚合, 把调用次数从 O(基因组对数) 降到
         # O(作为target出现过的基因组数))③顺带补齐"同基因组跨局部簇"的边(直接查表, 不算新比对)。
         query_genes_by_target_genome: Dict[str, Set[str]] = {}
+        genomes_needing_cross_local: Set[str] = set()
         for cluster in global_lib.clusters:
             if not cluster.active:
                 continue
@@ -300,55 +312,30 @@ class SSNBuilderStage:
                     continue
                 members_by_genome.setdefault(gene.genome_id, []).append(gene_id)
 
-            # 同基因组、跨局部簇补边: 对簇内每个基因组, 若其成员分属多个
-            # 局部簇, 则把"局部簇不同"的基因对直接从该基因组的
-            # pairwise_hits 里查出来补边(同局部簇内的对已由
-            # _add_known_intra_genome_edges() 覆盖, 这里跳过避免重复)。
+            # 记录存在“同基因组、跨局部簇”成员的基因组, 稍后按基因组单遍扫描 pair_lookup 补边。
             for genome_id, gene_ids in members_by_genome.items():
                 if len(gene_ids) < 2:
                     continue
-                sorted_genes = sorted(gene_ids)
                 distinct_local_clusters = {
-                    gene_to_local_cluster.get(gid) for gid in sorted_genes
+                    gene_to_local_cluster.get(gid) for gid in gene_ids
                 }
-                if len(distinct_local_clusters) < 2:
-                    continue   # 同一局部簇内, 已被上一步覆盖
-                pair_lookup = _pair_lookup_for(genome_id)
-                for i, gene_a in enumerate(sorted_genes):
-                    for gene_b in sorted_genes[i + 1:]:
-                        if gene_to_local_cluster.get(gene_a) == gene_to_local_cluster.get(gene_b):
-                            continue   # 同一局部簇内的对, 跳过
-                        hit = pair_lookup.get(frozenset((gene_a, gene_b)))
-                        if hit is None:
-                            continue
-                        if not passes_inclusion_cutoff(
-                            hit, self._cutoff_i, self._cutoff_c, self._cov_mode
-                        ):
-                            continue
-                        source_length, target_length = self._lengths_for(hit, gene_a)
-                        edges.add(SSNEdge(
-                            source=gene_a, target=gene_b,
-                            identity=hit.identity, coverage=hit.coverage,
-                            bitscore=hit.bitscore,
-                            source_length=source_length, target_length=target_length,
-                        ))
+                if len(distinct_local_clusters) >= 2:
+                    genomes_needing_cross_local.add(genome_id)
 
             genome_ids = sorted(members_by_genome.keys())
             if len(genome_ids) < 2:
                 continue   # 单基因组簇, 同基因组内关系已在上两步复用完毕
 
-            n_cross_pairs = self._count_cross_genome_pairs(members_by_genome, genome_ids)
-            if (
-                self._mega_cluster_warning_threshold is not None
-                and n_cross_pairs > self._mega_cluster_warning_threshold
-            ):
-                logger.warning(
-                    "SSNBuilderStage: cluster %s has %d cross-genome member pairs to compare, "
-                    "exceeding the threshold (%d); full edge completion may take a long time. "
-                    "Consider --edge-completion-mode representative_member or a smaller input. "
-                    "(No automatic downgrade or splitting, to avoid a lossy/approximate SSN.)",
-                    cluster.cluster_id, n_cross_pairs, self._mega_cluster_warning_threshold,
-                )
+            if self._mega_cluster_warning_threshold is not None:
+                n_cross_pairs = self._count_cross_genome_pairs(members_by_genome, genome_ids)
+                if n_cross_pairs > self._mega_cluster_warning_threshold:
+                    logger.warning(
+                        "SSNBuilderStage: cluster %s has %d cross-genome member pairs to compare, "
+                        "exceeding the threshold (%d); full edge completion may take a long time. "
+                        "Consider --edge-completion-mode representative_member or a smaller input. "
+                        "(No automatic downgrade or splitting, to avoid a lossy/approximate SSN.)",
+                        cluster.cluster_id, n_cross_pairs, self._mega_cluster_warning_threshold,
+                    )
 
             for i, genome_a in enumerate(genome_ids):
                 for genome_b in genome_ids[i + 1:]:
@@ -358,11 +345,33 @@ class SSNBuilderStage:
                         members_by_genome[genome_a]
                     )
 
-        # 扩搜索范围: 上面的循环只覆盖"簇内已有成员"的基因组对,
-        # 但一个簇若只是对某个基因组有"evalue达标但纳入判据不达标"的弱命中(接触了该基因组, 却从未真正合并进去), 该基因组永远不会被纳入 query 范围,
-        # 导致"该簇其它基因组的成员其实可能比代表更强、本可成边"的情况被永久漏掉。这里按 GlobalJoinStage 记录的 touching_map(接触判据,
-        # 与纳入判据/合并解耦)补充这部分 target 基因组的 query 基因, query_genes_by_target_genome 是 Set,
-        # 与上面已有的成员重复添加会自动去重, 不影响已覆盖的部分。
+        # 同基因组、跨局部簇补边: 按基因组单遍扫描 pair_lookup, 避免 O(k^2) 候选对枚举。
+        for genome_id in sorted(genomes_needing_cross_local):
+            pair_lookup = _pair_lookup_for(genome_id)
+            for hit in pair_lookup.values():
+                cid = gene_cluster_map.get(hit.query_id)
+                if cid is None or cid != gene_cluster_map.get(hit.subject_id):
+                    continue
+                if gene_to_local_cluster.get(hit.query_id) == gene_to_local_cluster.get(hit.subject_id):
+                    continue
+                if not passes_inclusion_cutoff(
+                    hit, self._cutoff_i, self._cutoff_c, self._cov_mode
+                ):
+                    continue
+                gene_a, gene_b = (
+                    (hit.query_id, hit.subject_id)
+                    if hit.query_id < hit.subject_id
+                    else (hit.subject_id, hit.query_id)
+                )
+                source_length, target_length = self._lengths_for(hit, gene_a)
+                edges.add(SSNEdge(
+                    source=gene_a, target=gene_b,
+                    identity=hit.identity, coverage=hit.coverage,
+                    bitscore=hit.bitscore,
+                    source_length=source_length, target_length=target_length,
+                ))
+
+        # 扩搜索范围: 按 GlobalJoinStage 记录的 touching_map 补充弱接触 target 基因组的未折叠 query 基因。
         touching_map = incremental_result.touching_map or {}
         for genome_b, cluster_ids in touching_map.items():
             for cluster_id in cluster_ids:
@@ -370,6 +379,8 @@ class SSNBuilderStage:
                 if cluster is None or not cluster.active:
                     continue
                 for gene_id in cluster.member_ids:
+                    if gene_id in self._collapsed_genes:
+                        continue
                     gene_cluster_map[gene_id] = cluster.cluster_id
                     gene = genes_by_id.get(gene_id)
                     if gene is None or gene.genome_id == genome_b:
@@ -452,11 +463,9 @@ class SSNBuilderStage:
     def _count_cross_genome_pairs(
         members_by_genome: Dict[str, List[str]], genome_ids: List[str]
     ) -> int:
-        total = 0
-        for i, genome_a in enumerate(genome_ids):
-            for genome_b in genome_ids[i + 1:]:
-                total += len(members_by_genome[genome_a]) * len(members_by_genome[genome_b])
-        return total
+        counts = [len(members_by_genome[gid]) for gid in genome_ids]
+        total = sum(counts)
+        return (total * total - sum(c * c for c in counts)) // 2
 
     def _publish(self, event: DomainEvent) -> None:
         if self._event_bus is not None:
