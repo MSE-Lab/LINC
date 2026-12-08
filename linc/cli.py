@@ -328,6 +328,7 @@ def _validate_run_options(
     cov_mode: int,
     max_per_cluster: int,
     threads: int,
+    intra_workers: int = 0,
     tool_timeout: int,
     evalue: float,
     touch_evalue: Optional[float],
@@ -367,6 +368,8 @@ def _validate_run_options(
         _exit_with_error(f"--max-per-cluster must be >= 1, got: {max_per_cluster}")
     if threads < 0:
         _exit_with_error(f"--threads must be >= 0, got: {threads}")
+    if intra_workers < 0:
+        _exit_with_error(f"--intra-workers must be >= 0, got: {intra_workers}")
     if tool_timeout < 0:
         _exit_with_error(f"--tool-timeout must be >= 0 (0 means no limit), got: {tool_timeout}")
     if evalue <= 0:
@@ -726,6 +729,11 @@ def run(
         help="Number of threads for mmseqs/diamond. 0 lets the tool use its own default "
              "(all cores).",
     ),
+    intra_workers: int = typer.Option(
+        0, "--intra-workers",
+        help="Concurrent genome workers for IntraGenomeStage (0 = auto within --threads budget, "
+             "1 = sequential).",
+    ),
     evalue: float = typer.Option(
         1e-5, "--evalue",
         help="E-value threshold for the search stage (mmseqs/diamond): only hits with "
@@ -829,6 +837,7 @@ def run(
         cov_mode=cov_mode,
         max_per_cluster=max_per_cluster,
         threads=threads,
+        intra_workers=intra_workers,
         tool_timeout=tool_timeout,
         evalue=evalue,
         touch_evalue=touch_evalue,
@@ -953,6 +962,7 @@ def run(
             edge_weight_alpha=edge_weight_alpha,
             keep_intermediate=keep_intermediate,
             threads=threads,
+            intra_workers=intra_workers,
             dump_raw_hits=dump_raw_hits,
             touch_evalue=touch_evalue,
             search_evalue=evalue,

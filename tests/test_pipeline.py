@@ -723,6 +723,63 @@ def test_forced_resume_crash_preserves_historical_intra_cache(tmp_path, monkeypa
     assert next(iter(repo.load_intra_results().values())).n_clusters == 1
 
 
+def test_parallel_intra_matches_sequential_and_respects_thread_budget(tmp_path):
+    """回归/等价测试(E1): 并发 _run_intra 产出与串行完全一致, 且单 worker 线程数受总预算约束。"""
+    input_dir = tmp_path / "genomes"
+    input_dir.mkdir()
+    files = []
+    for i in range(4):
+        p = input_dir / f"g{i}.faa"
+        _write_fasta(str(p), [(f"a{i}", "MKVAAAA"), (f"b{i}", "MKVAAAA"), (f"c{i}", "WWWWWWW")])
+        files.append(str(p))
+
+    seen_threads = []
+
+    class ThreadAwareMockAligner(MockAligner):
+        def __init__(self, threads=8):
+            super().__init__()
+            self.threads = threads
+
+        def with_threads(self, threads: int):
+            seen_threads.append(threads)
+            return ThreadAwareMockAligner(threads=threads)
+
+    repo_seq = FileRepository(str(tmp_path / "state_seq"))
+    res_seq = Pipeline(
+        aligner=ThreadAwareMockAligner(threads=8),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=repo_seq,
+        config=PipelineConfig(threads=8, intra_workers=1),
+    ).run(files)
+
+    repo_par = FileRepository(str(tmp_path / "state_par"))
+    res_par = Pipeline(
+        aligner=ThreadAwareMockAligner(threads=8),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=repo_par,
+        config=PipelineConfig(threads=8, intra_workers=0),
+    ).run(files)
+
+    # 8 核预算 -> 2 workers x 4 threads/worker
+    assert seen_threads == [4]
+    assert list(res_par.intra_results.keys()) == list(res_seq.intra_results.keys())
+    for gid in res_seq.intra_results:
+        assert res_par.intra_results[gid].local_representatives == res_seq.intra_results[gid].local_representatives
+        assert res_par.intra_results[gid].n_clusters == res_seq.intra_results[gid].n_clusters
+    assert [f.member_genes for f in res_par.families] == [f.member_genes for f in res_seq.families]
+
+    # 修改 intra_workers 不应触发 ConfigMismatchError
+    Pipeline(
+        aligner=ThreadAwareMockAligner(threads=8),
+        clustering_for_intra=UnionFindClustering(),
+        clustering_for_mcl=UnionFindClustering(),
+        repository=repo_par,
+        config=PipelineConfig(threads=8, intra_workers=1),
+    ).resume(files)
+
+
 def _run_base_then_prepare_append(tmp_path, edge_completion_mode):
     """先用 MockAligner 完整 run 一次基础数据集(指定 edge_completion_mode),
     并准备好待追加的文件, 返回 (repo, append_file)。"""

@@ -195,6 +195,8 @@ class MMseqsAligner:
             "--format-output", _FORMAT_OUTPUT,
             "-v", "1",
         ]
+        if self._config.threads > 0:
+            convert_cmd += ["--threads", str(self._config.threads)]
         cmds += [search_cmd, convert_cmd]
 
         for cmd in cmds:

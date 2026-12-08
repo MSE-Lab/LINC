@@ -6,7 +6,7 @@
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, Iterable, List, Sequence, Set, Tuple
 
 import networkx as nx
 
@@ -534,11 +534,10 @@ def _size_distribution(sizes: List[int]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # TSV 导出
 # ---------------------------------------------------------------------------
-def _write_tsv(path: str, header: List[str], rows: List[List[Any]]) -> None:
+def _write_tsv(path: str, header: Sequence[str], rows: Iterable[Sequence[Any]]) -> None:
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write("\t".join(str(x) for x in header) + "\n")
-        for row in rows:
-            fh.write("\t".join(str(x) for x in row) + "\n")
+        fh.write("\t".join(map(str, header)) + "\n")
+        fh.writelines("\t".join(map(str, row)) + "\n" for row in rows)
 
 
 def _original(gene_id: str, state: LoadedState) -> str:
@@ -546,7 +545,7 @@ def _original(gene_id: str, state: LoadedState) -> str:
 
 
 def write_tsvs(state: LoadedState, data: ReportData, report_dir: str) -> List[str]:
-    """把所有 TSV 写入 report_dir, 返回写入的文件名列表(按写入顺序)。"""
+    """把所有 TSV 流式逐行写入 report_dir, 返回写入的文件名列表(按写入顺序)。"""
     os.makedirs(report_dir, exist_ok=True)
     written: List[str] = []
 
@@ -555,114 +554,148 @@ def write_tsvs(state: LoadedState, data: ReportData, report_dir: str) -> List[st
         if state.genomes[gid].status != GenomeStatus.FAILED
     ]
     genome_names = [state.genome_id_to_name.get(gid, gid) for gid in genome_ids]
+    sorted_families = sorted(state.families, key=lambda f: f.family_id)
 
     # 1. presence_absence_matrix.tsv(行=family, 列=基因组, 值=拷贝数)
-    rows = []
-    for fam in sorted(state.families, key=lambda f: f.family_id):
-        counts = data.presence_absence.get(fam.family_id, {})
-        rows.append([fam.family_id] + [counts.get(gid, 0) for gid in genome_ids])
-    _write_tsv(os.path.join(report_dir, "presence_absence_matrix.tsv"),
-               ["Orthogroup"] + genome_names, rows)
+    def _pa_rows():
+        for fam in sorted_families:
+            counts = data.presence_absence.get(fam.family_id, {})
+            yield [fam.family_id, *(counts.get(gid, 0) for gid in genome_ids)]
+
+    _write_tsv(
+        os.path.join(report_dir, "presence_absence_matrix.tsv"),
+        ["Orthogroup"] + genome_names,
+        _pa_rows(),
+    )
     written.append("presence_absence_matrix.tsv")
 
     # 2. per_genome_breakdown.tsv(每行一个基因组, 列为五类基因数)
-    rows = []
-    for gid in genome_ids:
-        rows.append([state.genome_id_to_name.get(gid, gid)]
-                    + [data.genome_breakdown.get(gid, {}).get(cat, 0) for cat in PAN_CATEGORIES])
-    _write_tsv(os.path.join(report_dir, "per_genome_breakdown.tsv"),
-               ["Genome"] + PAN_CATEGORIES, rows)
+    _write_tsv(
+        os.path.join(report_dir, "per_genome_breakdown.tsv"),
+        ["Genome"] + PAN_CATEGORIES,
+        (
+            [state.genome_id_to_name.get(gid, gid),
+             *(data.genome_breakdown.get(gid, {}).get(cat, 0) for cat in PAN_CATEGORIES)]
+            for gid in genome_ids
+        ),
+    )
     written.append("per_genome_breakdown.tsv")
 
     # 3. pan_genome_summary.tsv(五类 + single-copy-core)
     total = len(state.families)
-    rows = []
+    summary_rows = []
     for cat in PAN_CATEGORIES:
         n = data.pan_genome["categories"][cat]["n_families"]
         pct = (n / total * 100) if total else 0.0
-        rows.append([cat, n, f"{pct:.2f}%"])
+        summary_rows.append([cat, n, f"{pct:.2f}%"])
     n_core = data.pan_genome["categories"]["core"]["n_families"]
     sc_pct = (data.n_single_copy_core / n_core * 100) if n_core else 0.0
-    rows.append(["single-copy-core", data.n_single_copy_core, f"{sc_pct:.2f}%"])
+    summary_rows.append(["single-copy-core", data.n_single_copy_core, f"{sc_pct:.2f}%"])
     ci = data.pan_genome["cloud_including_singleton"]
-    rows.append(["cloud+singleton", ci["n_families"], f"{ci['family_pct'] * 100:.2f}%"])
-    _write_tsv(os.path.join(report_dir, "pan_genome_summary.tsv"),
-               ["Category", "N_orthogroups", "Percentage"], rows)
+    summary_rows.append(["cloud+singleton", ci["n_families"], f"{ci['family_pct'] * 100:.2f}%"])
+    _write_tsv(
+        os.path.join(report_dir, "pan_genome_summary.tsv"),
+        ["Category", "N_orthogroups", "Percentage"],
+        summary_rows,
+    )
     written.append("pan_genome_summary.tsv")
 
     # 4. ssn_nodes.tsv(全部基因节点, 含 degree/代表标记/长度)
-    rows = []
-    for genome in sorted(state.genomes.values(), key=lambda g: g.genome_id):
-        for gene in sorted(genome.genes, key=lambda g: g.gene_id):
-            gid = gene.gene_id
-            rows.append([
-                _original(gid, state),
-                data.gene_to_family.get(gid, ""),
-                data.comp_of_gene.get(gid, ""),
-                data.gene_to_genome.get(gid, ""),
-                data.degree.get(gid, 0),
-                "yes" if gid in data.representative_genes else "no",
-                gene.length,
-            ])
-    _write_tsv(os.path.join(report_dir, "ssn_nodes.tsv"),
-               ["gene_id", "family_id", "component_id", "genome_id",
-                "degree", "is_representative", "length"], rows)
+    def _node_rows():
+        for genome in sorted(state.genomes.values(), key=lambda g: g.genome_id):
+            for gene in sorted(genome.genes, key=lambda g: g.gene_id):
+                gid = gene.gene_id
+                yield (
+                    _original(gid, state),
+                    data.gene_to_family.get(gid, ""),
+                    data.comp_of_gene.get(gid, ""),
+                    data.gene_to_genome.get(gid, ""),
+                    data.degree.get(gid, 0),
+                    "yes" if gid in data.representative_genes else "no",
+                    gene.length,
+                )
+
+    _write_tsv(
+        os.path.join(report_dir, "ssn_nodes.tsv"),
+        ["gene_id", "family_id", "component_id", "genome_id",
+         "degree", "is_representative", "length"],
+        _node_rows(),
+    )
     written.append("ssn_nodes.tsv")
 
     # 5. ssn_edges.tsv
-    rows = []
-    if state.complete_ssn is not None:
+    def _edge_rows():
+        if state.complete_ssn is None:
+            return
         weight_mode = _edge_weight_mode(state.config)
         weight_alpha = _edge_weight_alpha(state.config)
         for e in sorted(state.complete_ssn.edges, key=lambda e: (e.source, e.target)):
             same = data.gene_to_family.get(e.source) == data.gene_to_family.get(e.target)
-            rows.append([
+            yield (
                 _original(e.source, state), _original(e.target, state),
                 e.identity, e.coverage, e.bitscore, e.weight(weight_mode, weight_alpha),
                 "yes" if same else "no",
-            ])
-    _write_tsv(os.path.join(report_dir, "ssn_edges.tsv"),
-               ["source", "target", "identity", "coverage", "bitscore",
-                "weight", "same_family"], rows)
+            )
+
+    _write_tsv(
+        os.path.join(report_dir, "ssn_edges.tsv"),
+        ["source", "target", "identity", "coverage", "bitscore",
+         "weight", "same_family"],
+        _edge_rows(),
+    )
     written.append("ssn_edges.tsv")
 
     # 6. family_members.tsv
-    rows = []
-    for fam in sorted(state.families, key=lambda f: f.family_id):
-        for gid in sorted(fam.member_genes):
-            rows.append([fam.family_id, _original(gid, state),
-                         data.gene_to_genome.get(gid, "")])
-    _write_tsv(os.path.join(report_dir, "family_members.tsv"),
-               ["family_id", "gene_id", "genome_id"], rows)
+    _write_tsv(
+        os.path.join(report_dir, "family_members.tsv"),
+        ["family_id", "gene_id", "genome_id"],
+        (
+            (fam.family_id, _original(gid, state), data.gene_to_genome.get(gid, ""))
+            for fam in sorted_families
+            for gid in sorted(fam.member_genes)
+        ),
+    )
     written.append("family_members.tsv")
 
     # 7. family_stats.tsv
-    rows = []
-    for fam in sorted(state.families, key=lambda f: f.family_id):
-        gids = {data.gene_to_genome.get(m) for m in fam.member_genes} - {None}
-        rows.append([fam.family_id, fam.size, len(gids), fam.edge_density,
-                     data.family_category.get(fam.family_id, "cloud")])
-    _write_tsv(os.path.join(report_dir, "family_stats.tsv"),
-               ["family_id", "size", "n_genomes", "edge_density", "category"], rows)
+    def _family_stat_rows():
+        for fam in sorted_families:
+            gids = {data.gene_to_genome.get(m) for m in fam.member_genes} - {None}
+            yield (
+                fam.family_id, fam.size, len(gids), fam.edge_density,
+                data.family_category.get(fam.family_id, "cloud"),
+            )
+
+    _write_tsv(
+        os.path.join(report_dir, "family_stats.tsv"),
+        ["family_id", "size", "n_genomes", "edge_density", "category"],
+        _family_stat_rows(),
+    )
     written.append("family_stats.tsv")
 
     # 8. mcl_components.tsv(MCL 前连通分量及亚家族拆分)
-    rows = []
     comp_to_fams: Dict[int, Set[str]] = {}
     for fam in state.families:
         comp_to_fams.setdefault(fam.component_id, set()).add(fam.family_id)
-    for cid in sorted(data.components.keys()):
-        fams = comp_to_fams.get(cid, set())
-        rows.append([cid, len(data.components[cid]), len(fams),
-                     ",".join(sorted(fams))])
-    _write_tsv(os.path.join(report_dir, "mcl_components.tsv"),
-               ["component_id", "n_genes", "n_families", "family_ids"], rows)
+
+    def _comp_rows():
+        for cid in sorted(data.components.keys()):
+            fams = comp_to_fams.get(cid, set())
+            yield (cid, len(data.components[cid]), len(fams), ",".join(sorted(fams)))
+
+    _write_tsv(
+        os.path.join(report_dir, "mcl_components.tsv"),
+        ["component_id", "n_genes", "n_families", "family_ids"],
+        _comp_rows(),
+    )
     written.append("mcl_components.tsv")
 
     # 9. cluster_size_distribution.tsv
-    rows = [[b["label"], b["n"]] for b in data.cluster_size_distribution["bins"]]
-    _write_tsv(os.path.join(report_dir, "cluster_size_distribution.tsv"),
-               ["bin", "n_families"], rows)
+    _write_tsv(
+        os.path.join(report_dir, "cluster_size_distribution.tsv"),
+        ["bin", "n_families"],
+        ((b["label"], b["n"]) for b in data.cluster_size_distribution["bins"]),
+    )
     written.append("cluster_size_distribution.tsv")
 
     return written

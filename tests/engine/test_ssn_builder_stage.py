@@ -910,3 +910,64 @@ def test_cross_local_cluster_edge_uses_best_hit_for_asymmetric_pair():
         assert {edge.source, edge.target} == {"A|1", "A|2"}
         assert edge.identity == 0.9
         assert edge.bitscore == 90.0
+
+
+def test_full_mode_touching_map_skips_collapsed_genes():
+    """回归/优化测试(E2): touching_map 扩搜时跳过已折叠基因, 不发起无意义的比对查询。"""
+    a_rep, a_col = _gene("A|rep", "A"), _gene("A|col", "A")
+    b1 = _gene("B|1", "B")
+    genomes = {
+        "A": Genome(genome_id="A", file_path="a.faa", genes=[a_rep, a_col]),
+        "B": Genome(genome_id="B", file_path="b.faa", genes=[b1]),
+    }
+    intra_results = {
+        "A": GenomeIntraResult(
+            genome_id="A",
+            local_clusters=[
+                LocalCluster("A|c0", {"A|rep", "A|col"}, ["A|rep"], is_orphan=False),
+            ],
+            local_representatives=["A|rep"],
+            n_genes=2, n_clusters=1, n_representatives=1,
+            pairwise_hits=[_hit("A|rep", "A|col", 0.95, 0.95)],
+        ),
+        "B": GenomeIntraResult(
+            genome_id="B",
+            local_clusters=[
+                LocalCluster("B|c0", {"B|1"}, ["B|1"], is_orphan=True),
+            ],
+            local_representatives=["B|1"],
+            n_genes=1, n_clusters=1, n_representatives=1,
+            pairwise_hits=[],
+            genome_index=[b1],
+        ),
+    }
+    global_lib = GlobalRepresentativeLibrary(
+        clusters=[
+            GlobalCluster("global|cluster_0", {"A|rep"}, {"A|rep", "A|col"}, active=True),
+        ]
+    )
+    incremental = IncrementalResult(
+        global_lib=global_lib, ssn_edges=set(),
+        touching_map={"B": {"global|cluster_0"}},
+    )
+
+    queried_ids = []
+
+    class RecordingAligner(MockAligner):
+        def search(self, query, index, tag=None, self_search=False):
+            queried_ids.extend(g.gene_id for g in query)
+            return []
+
+    stage = SSNBuilderStage(
+        aligner=RecordingAligner(),
+        edge_completion_mode="full",
+        collapsed_genes={"A|col"},
+    )
+    stage.run(genomes, intra_results, incremental)
+    assert queried_ids == ["A|rep"]
+
+
+def test_count_cross_genome_pairs_linear_formula_matches_pairwise_sum():
+    members_by_genome = {"G1": ["a", "b", "c"], "G2": ["d", "e"], "G3": ["f"]}
+    # 3*2 + 3*1 + 2*1 = 11
+    assert SSNBuilderStage._count_cross_genome_pairs(members_by_genome, ["G1", "G2", "G3"]) == 11

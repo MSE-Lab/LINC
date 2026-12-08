@@ -184,8 +184,12 @@ class SSNEdge:
             return self.bitscore
         return self.identity * self.coverage
 
-    def _pair_key(self) -> frozenset:
-        return frozenset((self.source, self.target))
+    def _pair_key(self) -> tuple:
+        return (
+            (self.source, self.target)
+            if self.source <= self.target
+            else (self.target, self.source)
+        )
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, SSNEdge):
