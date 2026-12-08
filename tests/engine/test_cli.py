@@ -50,10 +50,7 @@ def _stub_tool_versions(monkeypatch):
     )
 
 
-def _write_fasta(path: str, records: list) -> None:
-    with open(path, "w", encoding="utf-8") as fh:
-        for header, sequence in records:
-            fh.write(f">{header}\n{sequence}\n")
+from tests.conftest import write_fasta as _write_fasta
 
 
 def test_run_loads_genomes_and_writes_summary(tmp_path):
@@ -102,18 +99,37 @@ def test_run_reports_failed_genomes_without_crashing(tmp_path):
     assert failed_id in result.stdout
 
 
-def test_run_cutoff_i_greater_than_cutoff_ii_exits_with_error(tmp_path):
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--cutoff-i", "0.9", "--cutoff-ii", "0.5"],
+        ["--edge-completion-mode", "bogus"],
+        ["--mega-cluster-warning-threshold", "0"],
+        ["--inflation", "0"],
+        ["--mcl-min-component-size", "0"],
+        ["--edge-weight-mode", "bogus"],
+        ["--edge-weight-alpha", "1.5"],
+        ["--tool-timeout", "-1"],
+    ],
+    ids=[
+        "cutoff_i_gt_cutoff_ii",
+        "edge_completion_mode",
+        "mega_cluster_warning_threshold",
+        "inflation",
+        "mcl_min_component_size",
+        "edge_weight_mode",
+        "edge_weight_alpha",
+        "tool_timeout_negative",
+    ],
+)
+def test_run_invalid_options_exit_with_error(tmp_path, extra_args):
     input_dir = tmp_path / "genomes"
     input_dir.mkdir()
     _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV")])
     output_dir = tmp_path / "out"
 
     result = runner.invoke(
-        app,
-        [
-            "run", "-i", str(input_dir), "-o", str(output_dir),
-            "--cutoff-i", "0.9", "--cutoff-ii", "0.5",
-        ],
+        app, ["run", "-i", str(input_dir), "-o", str(output_dir), *extra_args]
     )
 
     assert result.exit_code != 0
@@ -293,39 +309,6 @@ def test_run_edge_completion_mode_none_is_accepted(tmp_path):
     assert result.exit_code == 0
     ssn_summary = json.loads((output_dir / "ssn_summary.json").read_text(encoding="utf-8"))
     assert ssn_summary["edge_completion_mode"] == "none"
-
-
-def test_run_invalid_edge_completion_mode_exits_with_error(tmp_path):
-    input_dir = tmp_path / "genomes"
-    input_dir.mkdir()
-    _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV")])
-    output_dir = tmp_path / "out"
-
-    result = runner.invoke(
-        app,
-        ["run", "-i", str(input_dir), "-o", str(output_dir), "--edge-completion-mode", "bogus"],
-    )
-
-    assert result.exit_code != 0
-    assert not output_dir.exists()
-
-
-def test_run_invalid_mega_cluster_warning_threshold_exits_with_error(tmp_path):
-    input_dir = tmp_path / "genomes"
-    input_dir.mkdir()
-    _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV")])
-    output_dir = tmp_path / "out"
-
-    result = runner.invoke(
-        app,
-        [
-            "run", "-i", str(input_dir), "-o", str(output_dir),
-            "--mega-cluster-warning-threshold", "0",
-        ],
-    )
-
-    assert result.exit_code != 0
-    assert not output_dir.exists()
 
 
 def test_run_invalid_aligner_exits_with_error(tmp_path):
@@ -531,21 +514,6 @@ def test_run_custom_inflation_and_edge_weight_mode(tmp_path):
     assert family_summary["edge_weight_mode"] == "bitscore"
 
 
-def test_run_invalid_inflation_exits_with_error(tmp_path):
-    input_dir = tmp_path / "genomes"
-    input_dir.mkdir()
-    _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV")])
-    output_dir = tmp_path / "out"
-
-    result = runner.invoke(
-        app,
-        ["run", "-i", str(input_dir), "-o", str(output_dir), "--inflation", "0"],
-    )
-
-    assert result.exit_code != 0
-    assert not output_dir.exists()
-
-
 def test_run_family_summary_records_default_mcl_min_component_size(tmp_path):
     input_dir = tmp_path / "genomes"
     input_dir.mkdir()
@@ -580,60 +548,6 @@ def test_run_custom_mcl_min_component_size_is_recorded(tmp_path):
         (output_dir / "family_summary.json").read_text(encoding="utf-8")
     )
     assert family_summary["mcl_min_component_size"] == 2
-
-
-def test_run_invalid_mcl_min_component_size_exits_with_error(tmp_path):
-    input_dir = tmp_path / "genomes"
-    input_dir.mkdir()
-    _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV")])
-    output_dir = tmp_path / "out"
-
-    result = runner.invoke(
-        app,
-        [
-            "run", "-i", str(input_dir), "-o", str(output_dir),
-            "--mcl-min-component-size", "0",
-        ],
-    )
-
-    assert result.exit_code != 0
-    assert not output_dir.exists()
-
-
-def test_run_invalid_edge_weight_mode_exits_with_error(tmp_path):
-    input_dir = tmp_path / "genomes"
-    input_dir.mkdir()
-    _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV")])
-    output_dir = tmp_path / "out"
-
-    result = runner.invoke(
-        app,
-        [
-            "run", "-i", str(input_dir), "-o", str(output_dir),
-            "--edge-weight-mode", "bogus",
-        ],
-    )
-
-    assert result.exit_code != 0
-    assert not output_dir.exists()
-
-
-def test_run_invalid_edge_weight_alpha_exits_with_error(tmp_path):
-    input_dir = tmp_path / "genomes"
-    input_dir.mkdir()
-    _write_fasta(str(input_dir / "genome01.faa"), [("g1", "MKV")])
-    output_dir = tmp_path / "out"
-
-    result = runner.invoke(
-        app,
-        [
-            "run", "-i", str(input_dir), "-o", str(output_dir),
-            "--edge-weight-alpha", "1.5",
-        ],
-    )
-
-    assert result.exit_code != 0
-    assert not output_dir.exists()
 
 
 # ---- --resume / -a/--append 持久化相关测试 ----
@@ -1188,18 +1102,6 @@ def test_run_tool_timeout_zero_is_accepted(tmp_path, monkeypatch):
     assert captured == {"aligner": 0, "clustering": 0}
 
 
-def test_run_tool_timeout_negative_exits_with_error(tmp_path):
-    input_dir, output_dir = _make_timeout_input(tmp_path)
-
-    result = runner.invoke(
-        app,
-        ["run", "-i", str(input_dir), "-o", str(output_dir), "--tool-timeout", "-1"],
-    )
-
-    assert result.exit_code != 0
-    assert not output_dir.exists()
-
-
 def test_tool_timeout_can_differ_on_resume(tmp_path, monkeypatch):
     """--tool-timeout 是纯运行时参数, 不进参数一致性校验: --resume 时可以与首次不同。"""
     input_dir, output_dir = _make_timeout_input(tmp_path)
@@ -1433,24 +1335,6 @@ def test_corrupt_manifest_does_not_break_resume(tmp_path):
     assert [r["mode"] for r in runs] == ["resume"]
 
 
-def test_manifest_write_failure_does_not_fail_the_run(tmp_path, monkeypatch):
-    input_dir = _make_manifest_inputs(tmp_path)
-    output_dir = tmp_path / "out"
-
-    def _boom(*args, **kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(cli_module, "append_run_record", _boom)
-
-    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
-
-    assert result.exit_code == 0
-    assert (output_dir / "Orthogroups.txt").exists()
-    assert not (output_dir / "run_manifest.json").exists()
-    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
-    assert "run_manifest.json" not in outputs_line
-
-
 def test_fresh_run_discards_a_stale_manifest(tmp_path):
     input_dir = _make_manifest_inputs(tmp_path)
     output_dir = tmp_path / "out"
@@ -1514,25 +1398,6 @@ def test_append_rewrites_genome_report_with_new_genome(tmp_path):
     rows = _read_genome_report(output_dir)
     assert [row["genome_name"] for row in rows] == ["genome01", "genome02"]
     assert {row["processing_rank"] for row in rows} == {"1", "2"}
-
-
-def test_genome_report_write_failure_only_warns_and_does_not_fail_the_run(tmp_path, monkeypatch):
-    input_dir = _make_manifest_inputs(tmp_path)
-    output_dir = tmp_path / "out"
-
-    def _boom(rows, path):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(cli_module, "write_genome_report", _boom)
-
-    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
-
-    assert result.exit_code == 0
-    assert (output_dir / "Orthogroups.txt").exists()
-    assert not (output_dir / "genome_report.tsv").exists()
-    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
-    assert "genome_report.tsv" not in outputs_line
-
 
 
 # ---------------------------------------------------------------- genome_perf_stats.tsv(逐基因组的耗时与比对统计)
@@ -1640,24 +1505,6 @@ def test_corrupt_genome_perf_stats_does_not_break_resume(tmp_path):
     assert rows[0]["genome_name"] == "genome01"
     assert rows[0]["join_rank"] == "1"
     assert rows[0]["intra_n_genes"] == ""
-
-
-def test_genome_perf_stats_write_failure_only_warns_and_does_not_fail_the_run(tmp_path, monkeypatch):
-    input_dir = _make_manifest_inputs(tmp_path)
-    output_dir = tmp_path / "out"
-
-    def _boom(path, rows):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(cli_module, "write_genome_perf_stats", _boom)
-
-    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
-
-    assert result.exit_code == 0
-    assert (output_dir / "Orthogroups.txt").exists()
-    assert not (output_dir / "genome_perf_stats.tsv").exists()
-    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
-    assert "genome_perf_stats.tsv" not in outputs_line
 
 
 
@@ -1831,25 +1678,6 @@ def test_corrupt_data_quality_report_does_not_break_resume(tmp_path):
     assert _quality_path(output_dir).read_text(encoding="utf-8") == "\t".join(COLUMNS) + "\n"
 
 
-def test_data_quality_report_write_failure_does_not_fail_the_run(tmp_path, monkeypatch):
-    input_dir = _make_dirty_inputs(tmp_path)
-    output_dir = tmp_path / "out"
-
-    def _boom(path, rows):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(cli_module, "write_data_quality_report", _boom)
-
-    result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
-
-    assert result.exit_code == 0
-    assert (output_dir / "Orthogroups.txt").exists()
-    assert not _quality_path(output_dir).exists()
-    outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
-    assert "data_quality_report.tsv" not in outputs_line
-    assert "Data quality:" not in result.stdout
-
-
 # ---------------------------------------------------------------- collapse_map.tsv(折叠映射报告)
 
 
@@ -1990,20 +1818,35 @@ def test_append_rewrites_collapse_map_from_the_merged_result(tmp_path, monkeypat
     assert [row["gene"] for row in rows] == ["g2"]
 
 
-def test_collapse_map_write_failure_only_warns_and_does_not_fail_the_run(tmp_path, monkeypatch):
-    _patch_fake_collapse_details(monkeypatch)
-    input_dir = _make_manifest_inputs(tmp_path)
+@pytest.mark.parametrize(
+    ("writer_attr", "filename", "use_dirty", "patch_collapse"),
+    [
+        ("append_run_record", "run_manifest.json", False, False),
+        ("write_genome_report", "genome_report.tsv", False, False),
+        ("write_genome_perf_stats", "genome_perf_stats.tsv", False, False),
+        ("write_data_quality_report", "data_quality_report.tsv", True, False),
+        ("write_collapse_map", "collapse_map.tsv", False, True),
+    ],
+)
+def test_auxiliary_report_write_failure_does_not_fail_run(
+    tmp_path, monkeypatch, writer_attr, filename, use_dirty, patch_collapse
+):
+    if patch_collapse:
+        _patch_fake_collapse_details(monkeypatch)
+    input_dir = _make_dirty_inputs(tmp_path) if use_dirty else _make_manifest_inputs(tmp_path)
     output_dir = tmp_path / "out"
 
-    def _boom(rows, path):
+    def _boom(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(cli_module, "write_collapse_map", _boom)
+    monkeypatch.setattr(cli_module, writer_attr, _boom)
 
     result = runner.invoke(app, ["run", "-i", str(input_dir), "-o", str(output_dir)])
 
     assert result.exit_code == 0
     assert (output_dir / "Orthogroups.txt").exists()
-    assert not _collapse_map_path(output_dir).exists()
+    assert not (output_dir / filename).exists()
     outputs_line = next(line for line in result.stdout.splitlines() if line.startswith("Outputs:"))
-    assert "collapse_map.tsv" not in outputs_line
+    assert filename not in outputs_line
+    if filename == "data_quality_report.tsv":
+        assert "Data quality:" not in result.stdout

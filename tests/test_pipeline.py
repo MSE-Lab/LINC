@@ -19,10 +19,7 @@ class _IndexAlwaysMissingAligner(MockAligner):
         return False
 
 
-def _write_fasta(path: str, records: list) -> None:
-    with open(path, "w", encoding="utf-8") as fh:
-        for header, sequence in records:
-            fh.write(f">{header}\n{sequence}\n")
+from tests.conftest import write_fasta as _write_fasta
 
 
 class _CallCountingAligner(MockAligner):
