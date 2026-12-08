@@ -10,7 +10,8 @@ from typing import Any, Dict, List, Set, Tuple
 
 import networkx as nx
 
-from ..core.entities import OrthologFamily, SSNEdge, VALID_EDGE_WEIGHT_MODES
+from ..core.entities import GenomeStatus, OrthologFamily, SSNEdge, VALID_EDGE_WEIGHT_MODES
+from ..engine.collapse import compute_collapse_map
 from .loader import LoadedState
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,8 @@ def classify_family(n_genomes_present: int, n_total_genomes: int, n_members: int
     """
     if n_members == 1:
         return "singleton"
+    if n_total_genomes <= 0:
+        return "cloud"
     ratio = n_genomes_present / n_total_genomes
     if ratio >= 0.99:
         return "core"
@@ -179,6 +182,10 @@ def _edge_weight_mode(config: Dict[str, Any]) -> str:
     return mode if mode in VALID_EDGE_WEIGHT_MODES else "identity_x_coverage"
 
 
+def _edge_weight_alpha(config: Dict[str, Any]) -> float:
+    return float(config.get("edge_weight_alpha", 0.5))
+
+
 def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
     """从 LoadedState 计算全部统计, 返回 ReportData。"""
     genomes = state.genomes
@@ -188,9 +195,13 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
     join_result = state.join_result
     config = state.config
 
-    genome_ids = sorted(genomes.keys())
+    all_genome_ids = sorted(genomes.keys())
+    genome_ids = [
+        gid for gid in all_genome_ids if genomes[gid].status != GenomeStatus.FAILED
+    ]
     n_genomes = len(genome_ids)
-    n_genes = sum(len(g.genes) for g in genomes.values())
+    n_failed_genomes = len(all_genome_ids) - n_genomes
+    n_genes = sum(len(genomes[gid].genes) for gid in genome_ids)
 
     gene_to_genome = build_gene_to_genome(genomes)
     gene_to_family = build_gene_to_family(families)
@@ -218,6 +229,8 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
 
     counts = {
         "n_genomes": n_genomes,
+        "n_submitted_genomes": len(all_genome_ids),
+        "n_failed_genomes": n_failed_genomes,
         "n_genes": n_genes,
         "n_local_clusters": n_local_clusters,
         "n_local_representatives": n_local_representatives,
@@ -231,11 +244,25 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
     }
 
     # ---- 连通分量 + degree ----
-    comp_of_gene, components = connected_components(edges)
-    ssn_nodes = len(comp_of_gene)
-    n_isolated = n_genes - ssn_nodes
+    ssn_comp_of_gene, ssn_components = connected_components(edges)
+    ssn_nodes = len(ssn_comp_of_gene)
+    family_mode = config.get("family_mode", "collapsed")
+    collapsed_genes: Set[str] = set()
+    if family_mode == "collapsed" and join_result is not None:
+        collapsed_genes = set(
+            compute_collapse_map(
+                join_result,
+                intra_results,
+                float(config.get("cutoff_ii", 0.8)),
+                float(config.get("cutoff_c", 0.5)),
+            )
+        )
+    n_collapsed = len(collapsed_genes)
+    n_graph_nodes = max(0, n_genes - n_collapsed)
+    active_edge_nodes = len(set(ssn_comp_of_gene) - collapsed_genes) if collapsed_genes else ssn_nodes
+    n_isolated = max(0, n_graph_nodes - active_edge_nodes)
 
-    degree: Dict[str, int] = {node: 0 for node in comp_of_gene}
+    degree: Dict[str, int] = {node: 0 for node in ssn_comp_of_gene}
     for edge in edges:
         if edge.source in degree:
             degree[edge.source] += 1
@@ -243,6 +270,19 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
             degree[edge.target] += 1
     degree_values = sorted(degree.values())
     median_degree = _median(degree_values)
+
+    # 家族连通分量映射: 复用 FamilyRefineStage 持久化的 component_id, 保证
+    # mcl_components.tsv / top_components / charts 与家族编号口径一致且涵盖孤立分量。
+    if families:
+        components: Dict[int, Set[str]] = {}
+        comp_of_gene: Dict[str, int] = {}
+        for fam in families:
+            bucket = components.setdefault(fam.component_id, set())
+            bucket.update(fam.member_genes)
+            for gene_id in fam.member_genes:
+                comp_of_gene[gene_id] = fam.component_id
+    else:
+        comp_of_gene, components = ssn_comp_of_gene, ssn_components
 
     def _cross_genome(edge: SSNEdge) -> bool:
         return gene_to_genome.get(edge.source) != gene_to_genome.get(edge.target)
@@ -253,14 +293,17 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
     )
 
     weight_mode = _edge_weight_mode(config)
+    weight_alpha = _edge_weight_alpha(config)
     identities = [e.identity for e in edges]
     coverages = [e.coverage for e in edges]
-    weights = [e.weight(weight_mode) for e in edges]
+    weights = [e.weight(weight_mode, weight_alpha) for e in edges]
 
     ssn_stats = {
         "n_nodes": ssn_nodes,
+        "n_graph_nodes": n_graph_nodes,
+        "n_collapsed_genes": n_collapsed,
         "n_edges": n_ssn_edges,
-        "n_components": len(components),
+        "n_components": len(ssn_components),
         "density": _graph_density(ssn_nodes, n_ssn_edges),
         "n_isolated_nodes": n_isolated,
         "cross_genome_edge_fraction": _ratio(n_cross_genome_edges, n_ssn_edges),
@@ -274,7 +317,7 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
         "coverage": _min_median_max(coverages),
         "weight": _min_median_max(weights),
         "edge_completion_mode": ssn.edge_completion_mode if ssn is not None else None,
-        "family_mode": config.get("family_mode", "collapsed"),
+        "family_mode": family_mode,
     }
 
     # ---- families 聚合 ----
@@ -419,7 +462,7 @@ def analyze(state: LoadedState, top_n: int = 30) -> ReportData:
         "largest_component_fraction": _ratio(largest_component_size, n_genes),
         "largest_family_size": family_sizes[0] if family_sizes else 0,
         "median_degree": median_degree,
-        "isolated_gene_fraction": _ratio(n_isolated, n_genes),
+        "isolated_gene_fraction": _ratio(n_isolated, n_graph_nodes),
         "cross_genome_edge_fraction": _ratio(n_cross_genome_edges, n_ssn_edges),
     }
 
@@ -507,7 +550,10 @@ def write_tsvs(state: LoadedState, data: ReportData, report_dir: str) -> List[st
     os.makedirs(report_dir, exist_ok=True)
     written: List[str] = []
 
-    genome_ids = sorted(state.genomes.keys())
+    genome_ids = [
+        gid for gid in sorted(state.genomes.keys())
+        if state.genomes[gid].status != GenomeStatus.FAILED
+    ]
     genome_names = [state.genome_id_to_name.get(gid, gid) for gid in genome_ids]
 
     # 1. presence_absence_matrix.tsv(行=family, 列=基因组, 值=拷贝数)
@@ -567,11 +613,12 @@ def write_tsvs(state: LoadedState, data: ReportData, report_dir: str) -> List[st
     rows = []
     if state.complete_ssn is not None:
         weight_mode = _edge_weight_mode(state.config)
+        weight_alpha = _edge_weight_alpha(state.config)
         for e in sorted(state.complete_ssn.edges, key=lambda e: (e.source, e.target)):
             same = data.gene_to_family.get(e.source) == data.gene_to_family.get(e.target)
             rows.append([
                 _original(e.source, state), _original(e.target, state),
-                e.identity, e.coverage, e.bitscore, e.weight(weight_mode),
+                e.identity, e.coverage, e.bitscore, e.weight(weight_mode, weight_alpha),
                 "yes" if same else "no",
             ])
     _write_tsv(os.path.join(report_dir, "ssn_edges.tsv"),

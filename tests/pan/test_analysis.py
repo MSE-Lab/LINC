@@ -178,3 +178,150 @@ def test_analyze_top_n_limits_top_lists():
     data = analyze(_make_state(), top_n=1)
     assert len(data.top_families) == 1
     assert len(data.top_components) == 1
+
+
+def test_mcl_components_tsv_aligns_with_family_component_ids(tmp_path):
+    """回归测试(B1): FamilyRefineStage 使用 1-based component_id(含孤立节点),
+    mcl_components.tsv 不得与 0-based nx.connected_components 错位或丢失末尾家族。
+    """
+    genomes = {
+        "G1": Genome("G1", "/x/g1.faa", [
+            Gene("G1|a", "G1", 100, original_header="g1_a"),
+            Gene("G1|b", "G1", 100, original_header="g1_b"),
+            Gene("G1|solo", "G1", 100, original_header="g1_solo"),
+        ], source_file_name="g1"),
+        "G2": Genome("G2", "/x/g2.faa", [
+            Gene("G2|a", "G2", 100, original_header="g2_a"),
+            Gene("G2|b", "G2", 100, original_header="g2_b"),
+        ], source_file_name="g2"),
+    }
+    # 1-based component_id (与 FamilyRefineStage 一致), 含无边孤立分量 component_id=3
+    families = [
+        OrthologFamily("OG0000000", 1, {"G1|a", "G2|a"}),
+        OrthologFamily("OG0000001", 2, {"G1|b", "G2|b"}),
+        OrthologFamily("OG0000002", 3, {"G1|solo"}),
+    ]
+    ssn = CompleteSSN(
+        edges={
+            SSNEdge("G1|a", "G2|a", 0.9, 0.9, 100),
+            SSNEdge("G1|b", "G2|b", 0.9, 0.9, 100),
+        },
+        edge_completion_mode="representative_member",
+    )
+    state = LoadedState(
+        output_dir="/x",
+        genomes=genomes,
+        families=families,
+        complete_ssn=ssn,
+        intra_results={},
+        join_result=None,
+        config={"family_mode": "full_graph"},
+        gene_id_to_original={g.gene_id: g.original_header for gm in genomes.values() for g in gm.genes},
+        genome_id_to_name={gid: gm.source_file_name for gid, gm in genomes.items()},
+    )
+    data = analyze(state)
+    write_tsvs(state, data, str(tmp_path))
+
+    lines = (tmp_path / "mcl_components.tsv").read_text(encoding="utf-8").strip().splitlines()
+    rows = [line.split("\t") for line in lines[1:]]
+    assert rows == [
+        ["1", "2", "1", "OG0000000"],
+        ["2", "2", "1", "OG0000001"],
+        ["3", "1", "1", "OG0000002"],
+    ]
+
+
+def test_analyze_and_tsv_respect_custom_edge_weight_alpha(tmp_path):
+    """回归测试(B2): weighted_sum 模式下报告与 ssn_edges.tsv 应使用 config.edge_weight_alpha。"""
+    state = _make_state()
+    state.complete_ssn = CompleteSSN(
+        edges={SSNEdge("G00001|g0", "G00002|g0", 0.9, 0.5, 100)},
+        edge_completion_mode="full",
+    )
+    state.config = {
+        "family_mode": "full_graph",
+        "edge_weight_mode": "identity_coverage_weighted",
+        "edge_weight_alpha": 0.8,
+    }
+    data = analyze(state)
+    # 0.8 * 0.9 + 0.2 * 0.5 = 0.82 (默认 alpha=0.5 时会错算成 0.70)
+    assert abs(data.ssn["weight"]["median"] - 0.82) < 1e-9
+
+    write_tsvs(state, data, str(tmp_path))
+    edge_lines = (tmp_path / "ssn_edges.tsv").read_text(encoding="utf-8").strip().splitlines()
+    exported_weight = float(edge_lines[1].split("\t")[5])
+    assert abs(exported_weight - 0.82) < 1e-9
+
+
+def test_failed_genome_excluded_from_pan_classification_denominator():
+    """回归测试(B3): 新增一个 FAILED 基因组不得把既有 core 家族降级为 shell。"""
+    from linc.core.entities import GenomeStatus
+
+    state = _make_state()
+    for gm in state.genomes.values():
+        gm.status = GenomeStatus.LOADED
+    state.genomes["G00004"] = Genome(
+        genome_id="G00004", file_path="/x/bad.faa", genes=[],
+        status=GenomeStatus.FAILED, source_file_name="bad",
+    )
+    state.genome_id_to_name["G00004"] = "bad"
+
+    data = analyze(state)
+    assert data.counts["n_genomes"] == 3
+    assert data.counts["n_submitted_genomes"] == 4
+    assert data.counts["n_failed_genomes"] == 1
+    assert data.family_category["OG0000000"] == "core"
+    assert data.n_single_copy_core == 1
+
+
+def test_collapsed_members_not_counted_as_isolated_nodes():
+    """回归测试(B4): collapsed 模式下折叠到锚点的成员不得混入 n_isolated_nodes。"""
+    from linc.core.entities import (
+        Cluster,
+        GlobalRepresentativeLibrary,
+        IncrementalResult,
+    )
+
+    # 3 个基因组共 6 个基因: 4 个成员折叠到 2 个零度锚点(各成 3 成员家族), 0 条锚点间边
+    genomes = {
+        f"G{i}": Genome(
+            f"G{i}", f"/x/g{i}.faa",
+            [Gene(f"G{i}|a", f"G{i}", 100), Gene(f"G{i}|b", f"G{i}", 100)],
+            source_file_name=f"g{i}",
+        )
+        for i in (1, 2, 3)
+    }
+    lib = GlobalRepresentativeLibrary(
+        clusters=[
+            Cluster("C0", {"G1|a"}, {"G1|a", "G2|a", "G3|a"}, active=True),
+            Cluster("C1", {"G1|b"}, {"G1|b", "G2|b", "G3|b"}, active=True),
+        ],
+        gene_to_cluster={"G1|a": "C0", "G1|b": "C1"},
+    )
+    join_edges = {
+        SSNEdge("G1|a", "G2|a", 0.95, 0.95),
+        SSNEdge("G1|a", "G3|a", 0.95, 0.95),
+        SSNEdge("G1|b", "G2|b", 0.95, 0.95),
+        SSNEdge("G1|b", "G3|b", 0.95, 0.95),
+    }
+    join_res = IncrementalResult(global_lib=lib, ssn_edges=join_edges)
+    families = [
+        OrthologFamily("OG0000000", 1, {"G1|a", "G2|a", "G3|a"}),
+        OrthologFamily("OG0000001", 2, {"G1|b", "G2|b", "G3|b"}),
+    ]
+    state = LoadedState(
+        output_dir="/x",
+        genomes=genomes,
+        families=families,
+        complete_ssn=CompleteSSN(edges=set(), edge_completion_mode="representative_member"),
+        intra_results={},
+        join_result=join_res,
+        config={"family_mode": "collapsed", "cutoff_ii": 0.8, "cutoff_c": 0.5},
+        gene_id_to_original={g.gene_id: g.gene_id for gm in genomes.values() for g in gm.genes},
+        genome_id_to_name={gid: gm.source_file_name for gid, gm in genomes.items()},
+    )
+    data = analyze(state)
+    assert data.ssn["n_collapsed_genes"] == 4
+    assert data.ssn["n_graph_nodes"] == 2
+    assert data.ssn["n_isolated_nodes"] == 2
+    assert data.families["n_singleton"] == 0
