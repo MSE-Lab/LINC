@@ -1,18 +1,14 @@
-"""使用真实 mmseqs2 / diamond / mcl 的轻量端到端正确性测试。
+"""使用真实大肠杆菌蛋白质组(testdatasets/ecoli32)与真实 mmseqs2 / diamond / mcl 的端到端测试。
 
-在测试内确定性生成 3 个微型合成蛋白基因组(共 12 条约 150 aa 序列), 覆盖:
-- 高相似跨物种核心同源基因 + 同物种近期旁系(触发 collapsed 折叠与还原);
-- 中等相似 5 成员同源家族(连通分量 >= 默认 mcl_min_component_size=5, 真实触发 mcl);
-- 物种特有孤立基因(验证不误合并、不丢基因)。
-
-通过环境变量 `CI` 区分运行环境: 本地未安装外部二进制时跳过, CI 环境缺失工具则直接失败。
+覆盖完整主干链路: `linc run` -> `--resume` -> `-a/--append` -> `linc pan`,
+并校验基因守恒、泛基因组生物学不变量、collapsed 折叠与真实 MCL 触发。
+本地未安装外部二进制时跳过, CI 环境缺失工具或数据集则直接失败。
 """
 import json
 import os
-import random
 import shutil
 from pathlib import Path
-from typing import Dict, FrozenSet, List, Set, Tuple
+from typing import List, Set, Tuple
 
 import pytest
 from typer.testing import CliRunner
@@ -23,16 +19,14 @@ pytestmark = pytest.mark.e2e
 
 runner = CliRunner()
 
-_AMINO_ACIDS = "ACDEFGHIKLMNPQRSTVWY"
-
-EXPECTED_FAMILIES: Set[FrozenSet[str]] = {
-    frozenset({"ga_core1", "ga_core1_dup", "gb_core1", "gc_core1"}),
-    frozenset({"ga_mcl1", "ga_mcl2", "gb_mcl1", "gb_mcl2", "gc_mcl1"}),
-    frozenset({"ga_uniq"}),
-    frozenset({"gb_uniq"}),
-    frozenset({"gc_uniq"}),
-}
-ALL_GENES: Set[str] = set().union(*EXPECTED_FAMILIES)
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ECOLI32_DIR = REPO_ROOT / "testdatasets" / "ecoli32"
+ECOLI3_FILES = (
+    "GCA_000005845.2.faa",
+    "GCA_000007445.1.faa",
+    "GCA_000008865.2.faa",
+)
+THREADS = str(min(4, os.cpu_count() or 2))
 
 
 def _require_binaries(*names: str) -> None:
@@ -45,57 +39,27 @@ def _require_binaries(*names: str) -> None:
     pytest.skip(msg)
 
 
-def _random_protein(rng: random.Random, length: int = 160) -> str:
-    return "".join(rng.choice(_AMINO_ACIDS) for _ in range(length))
-
-
-def _mutate(seq: str, rate: float, rng: random.Random) -> str:
-    chars = list(seq)
-    n_mut = int(len(chars) * rate)
-    for idx in rng.sample(range(len(chars)), n_mut):
-        choices = [aa for aa in _AMINO_ACIDS if aa != chars[idx]]
-        chars[idx] = rng.choice(choices)
-    return "".join(chars)
-
-
-def _build_synthetic_genomes() -> Dict[str, List[Tuple[str, str]]]:
-    rng = random.Random(42)
-    core_anc = _random_protein(rng)
-    mcl_anc = _random_protein(rng)
-
-    ga_core1 = _mutate(core_anc, 0.03, rng)
-    return {
-        "genome_a.faa": [
-            ("ga_core1", ga_core1),
-            ("ga_core1_dup", _mutate(ga_core1, 0.04, rng)),
-            ("ga_mcl1", _mutate(mcl_anc, 0.14, rng)),
-            ("ga_mcl2", _mutate(mcl_anc, 0.14, rng)),
-            ("ga_uniq", _random_protein(rng)),
-        ],
-        "genome_b.faa": [
-            ("gb_core1", _mutate(core_anc, 0.04, rng)),
-            ("gb_mcl1", _mutate(mcl_anc, 0.14, rng)),
-            ("gb_mcl2", _mutate(mcl_anc, 0.14, rng)),
-            ("gb_uniq", _random_protein(rng)),
-        ],
-        "genome_c.faa": [
-            ("gc_core1", _mutate(core_anc, 0.04, rng)),
-            ("gc_mcl1", _mutate(mcl_anc, 0.14, rng)),
-            ("gc_uniq", _random_protein(rng)),
-        ],
-    }
-
-
-def _write_genomes(target_dir: Path, names: List[str]) -> None:
+def _stage_ecoli_genomes(target_dir: Path, names: Tuple[str, ...]) -> Set[str]:
+    """将指定真实大肠杆菌 FASTA 软链到 target_dir, 返回所有基因的原始 header 集合。"""
     target_dir.mkdir(parents=True, exist_ok=True)
-    genomes = _build_synthetic_genomes()
+    gene_ids: Set[str] = set()
     for name in names:
-        lines = [f">{gene_id}\n{seq}\n" for gene_id, seq in genomes[name]]
-        (target_dir / name).write_text("".join(lines), encoding="utf-8")
+        src = ECOLI32_DIR / name
+        if not src.exists():
+            msg = f"Missing real test dataset file: {src}"
+            if os.environ.get("CI"):
+                pytest.fail(msg)
+            pytest.skip(msg)
+        dst = target_dir / name
+        os.symlink(src, dst)
+        for line in src.read_text(encoding="utf-8").splitlines():
+            if line.startswith(">"):
+                gene_ids.add(line[1:].strip().split()[0])
+    return gene_ids
 
 
-def _parse_orthogroups(path: Path) -> Tuple[Set[FrozenSet[str]], List[str]]:
-    families: Set[FrozenSet[str]] = set()
+def _parse_orthogroups(path: Path) -> Tuple[List[Set[str]], List[str]]:
+    families: List[Set[str]] = []
     all_members: List[str] = []
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
@@ -104,114 +68,110 @@ def _parse_orthogroups(path: Path) -> Tuple[Set[FrozenSet[str]], List[str]]:
         _, members_str = line.split(":", 1)
         members = members_str.split()
         assert members, f"Empty orthogroup line: {raw_line}"
-        families.add(frozenset(members))
+        families.append(set(members))
         all_members.extend(members)
     return families, all_members
 
 
-def _assert_expected_orthogroups(output_dir: Path) -> Set[FrozenSet[str]]:
+def _assert_real_orthogroups_valid(
+    output_dir: Path, expected_genes: Set[str]
+) -> Tuple[List[Set[str]], str]:
     og_path = output_dir / "Orthogroups.txt"
     assert og_path.exists()
+    og_text = og_path.read_text(encoding="utf-8")
     families, all_members = _parse_orthogroups(og_path)
-    # 基因守恒: 不丢基因、不重复归属
-    assert len(all_members) == len(ALL_GENES)
-    assert set(all_members) == ALL_GENES
-    assert families == EXPECTED_FAMILIES
-    return families
+
+    # 1. 基因守恒: 不丢基因、不重复归属
+    assert len(all_members) == len(expected_genes)
+    assert set(all_members) == expected_genes
+    # 2. 生物学不变量: 大肠杆菌菌株间高度保守, 应存在大量多基因同源家族而非退化为全孤立基因
+    multi_gene_families = [f for f in families if len(f) >= 2]
+    assert len(multi_gene_families) >= 2500
+    assert len(families) < len(expected_genes) * 0.85
+    # 3. collapsed 模式应有实际折叠记录
+    collapse_map = output_dir / "collapse_map.tsv"
+    assert collapse_map.exists()
+    assert len(collapse_map.read_text(encoding="utf-8").splitlines()) > 1000
+    return families, og_text
 
 
-def test_mmseqs_run_resume_append_and_pan_end_to_end(tmp_path: Path) -> None:
+def test_mmseqs_real_ecoli_run_resume_append_and_pan(tmp_path: Path) -> None:
     _require_binaries("mmseqs", "mcl")
 
-    # 1. 全量 run + 正确性与基因守恒
-    full_in = tmp_path / "full_in"
-    _write_genomes(full_in, ["genome_a.faa", "genome_b.faa", "genome_c.faa"])
-    full_out = tmp_path / "full_out"
-
-    res = runner.invoke(
-        app, ["run", "-i", str(full_in), "-o", str(full_out), "--threads", "2"]
-    )
-    assert res.exit_code == 0, res.output
-    full_families = _assert_expected_orthogroups(full_out)
-
-    # 2. 删掉下游状态后 --resume, 结果应与全量 run 严格一致
-    state_dir = full_out / "linc_work" / "state"
-    (state_dir / "complete_ssn.pkl").unlink()
-    (state_dir / "families.pkl").unlink()
-
-    res_resume = runner.invoke(
-        app,
-        ["run", "-i", str(full_in), "-o", str(full_out), "--resume", "--threads", "2"],
-    )
-    assert res_resume.exit_code == 0, res_resume.output
-    resume_families = _assert_expected_orthogroups(full_out)
-    assert resume_families == full_families
-
-    # 3. 增量 append(先跑 2 个基因组, 再 -a 追加第 3 个), 结果应与全量一致
     base_in = tmp_path / "base_in"
     extra_in = tmp_path / "extra_in"
-    _write_genomes(base_in, ["genome_a.faa", "genome_b.faa"])
-    _write_genomes(extra_in, ["genome_c.faa"])
-    append_out = tmp_path / "append_out"
+    out_dir = tmp_path / "mmseqs_out"
+    genes_2 = _stage_ecoli_genomes(base_in, ECOLI3_FILES[:2])
+    genes_3 = genes_2 | _stage_ecoli_genomes(extra_in, ECOLI3_FILES[2:])
 
-    res_base = runner.invoke(
-        app, ["run", "-i", str(base_in), "-o", str(append_out), "--threads", "2"]
+    # 1. 2 株真实大肠杆菌全流程 run
+    res = runner.invoke(
+        app,
+        ["run", "-i", str(base_in), "-o", str(out_dir), "--aligner", "mmseqs", "--threads", THREADS],
     )
-    assert res_base.exit_code == 0, res_base.output
+    assert res.exit_code == 0, res.output
+    _, og_text_run = _assert_real_orthogroups_valid(out_dir, genes_2)
 
+    # 2. 删掉下游状态后 --resume, 结果应与首次 run 逐字节一致
+    state_dir = out_dir / "linc_work" / "state"
+    (state_dir / "complete_ssn.pkl").unlink()
+    (state_dir / "families.pkl").unlink()
+    res_resume = runner.invoke(
+        app,
+        [
+            "run", "-i", str(base_in), "-o", str(out_dir),
+            "--aligner", "mmseqs", "--resume", "--threads", THREADS,
+        ],
+    )
+    assert res_resume.exit_code == 0, res_resume.output
+    _, og_text_resume = _assert_real_orthogroups_valid(out_dir, genes_2)
+    assert og_text_resume == og_text_run
+
+    # 3. -a/--append 增量并入第 3 株大肠杆菌
     res_append = runner.invoke(
         app,
         [
-            "run",
-            "-i",
-            str(base_in),
-            "-o",
-            str(append_out),
-            "-a",
-            str(extra_in),
-            "--threads",
-            "2",
+            "run", "-i", str(base_in), "-o", str(out_dir),
+            "-a", str(extra_in), "--aligner", "mmseqs", "--threads", THREADS,
         ],
     )
     assert res_append.exit_code == 0, res_append.output
-    append_families = _assert_expected_orthogroups(append_out)
-    assert append_families == full_families
+    families_3, _ = _assert_real_orthogroups_valid(out_dir, genes_3)
+
+    manifest = json.loads((out_dir / "run_manifest.json").read_text(encoding="utf-8"))
+    assert [r["mode"] for r in manifest["runs"]] == ["run", "resume", "append"]
 
     # 4. linc pan 泛基因组报告可正常生成且统计自洽
-    res_pan = runner.invoke(app, ["pan", "-o", str(append_out), "--quiet"])
+    res_pan = runner.invoke(app, ["pan", "-o", str(out_dir), "--quiet"])
     assert res_pan.exit_code == 0, res_pan.output
-    summary_path = append_out / "report" / "run_summary.json"
-    assert summary_path.exists()
-    assert (append_out / "report" / "report.html").exists()
-    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert (out_dir / "report" / "report.html").exists()
+    summary = json.loads((out_dir / "report" / "run_summary.json").read_text(encoding="utf-8"))
     assert summary["counts"]["n_genomes"] == 3
-    assert summary["counts"]["n_genes"] == len(ALL_GENES)
-    assert summary["counts"]["n_families"] == len(EXPECTED_FAMILIES)
+    assert summary["counts"]["n_genes"] == len(genes_3)
+    assert summary["counts"]["n_families"] == len(families_3)
     assert summary["counts"]["n_genes_without_family"] == 0
-    # 验证 5 成员中等相似家族确实构成 >=5 节点的连通分量, 触发了真实 mcl
     assert summary["mcl"]["component_size"]["max"] >= 5
 
 
-def test_diamond_backend_end_to_end(tmp_path: Path) -> None:
+def test_diamond_real_ecoli_run_and_pan(tmp_path: Path) -> None:
     _require_binaries("diamond", "mcl")
 
     in_dir = tmp_path / "diamond_in"
-    _write_genomes(in_dir, ["genome_a.faa", "genome_b.faa", "genome_c.faa"])
     out_dir = tmp_path / "diamond_out"
+    genes_2 = _stage_ecoli_genomes(in_dir, ECOLI3_FILES[:2])
 
     res = runner.invoke(
         app,
-        [
-            "run",
-            "-i",
-            str(in_dir),
-            "-o",
-            str(out_dir),
-            "--aligner",
-            "diamond",
-            "--threads",
-            "2",
-        ],
+        ["run", "-i", str(in_dir), "-o", str(out_dir), "--aligner", "diamond", "--threads", THREADS],
     )
     assert res.exit_code == 0, res.output
-    _assert_expected_orthogroups(out_dir)
+    families_2, _ = _assert_real_orthogroups_valid(out_dir, genes_2)
+
+    res_pan = runner.invoke(app, ["pan", "-o", str(out_dir), "--quiet"])
+    assert res_pan.exit_code == 0, res_pan.output
+    assert (out_dir / "report" / "report.html").exists()
+    summary = json.loads((out_dir / "report" / "run_summary.json").read_text(encoding="utf-8"))
+    assert summary["counts"]["n_genomes"] == 2
+    assert summary["counts"]["n_genes"] == len(genes_2)
+    assert summary["counts"]["n_families"] == len(families_2)
+    assert summary["counts"]["n_genes_without_family"] == 0

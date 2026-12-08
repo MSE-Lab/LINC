@@ -15,11 +15,7 @@ from linc.engine.genome_load_stage import (
 )
 
 
-def _write_fasta(path: str, records: list) -> None:
-    """records: list of (header, sequence) tuples。"""
-    with open(path, "w", encoding="utf-8") as fh:
-        for header, sequence in records:
-            fh.write(f">{header}\n{sequence}\n")
+from tests.conftest import write_fasta as _write_fasta
 
 
 def test_run_parses_single_valid_genome(tmp_path):
