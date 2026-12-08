@@ -15,6 +15,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 单元测试不依赖 157 MB 的 testdatasets/, 跳过拉取以加速 CI 启动
+          sparse-checkout: |
+            linc
+            tests
 
       - uses: actions/setup-python@v5
         with:
@@ -35,6 +40,12 @@ jobs:
         shell: bash -el {0}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # e2e 仅使用 testdatasets/ecoli32 的真实大肠杆菌子集, 跳过 str30 / OrthoFinder
+          sparse-checkout: |
+            linc
+            tests
+            testdatasets/ecoli32
 
       - uses: mamba-org/setup-micromamba@v2
         with:
@@ -50,5 +61,5 @@ jobs:
           diamond version
           mcl --version
 
-      - name: Run end-to-end tests
+      - name: Run real-data end-to-end tests
         run: pytest -m e2e
