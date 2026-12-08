@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Iterator, List, Optional, Sequence
 
 from ...core.entities import AlignmentResult, Gene
@@ -98,6 +98,12 @@ class DiamondAligner:
                 "(recommended: conda install -c bioconda diamond), or that the right "
                 "conda environment is activated."
             )
+
+    def with_threads(self, threads: int) -> "DiamondAligner":
+        """返回仅调整线程数的轻量副本(共享相同 work_dir/参数, 不重复校验可执行文件)。"""
+        clone = DiamondAligner.__new__(DiamondAligner)
+        clone._config = replace(self._config, threads=threads)
+        return clone
 
     @staticmethod
     def _write_fasta(genes: Sequence[Gene], path: str) -> None:
@@ -278,6 +284,8 @@ class DiamondAligner:
             os.makedirs(index_dir, exist_ok=True)
         self._write_fasta(genes, fasta_path)
         cmd = ["diamond", "makedb", "--in", fasta_path, "-d", db_path]
+        if self._config.threads > 0:
+            cmd += ["--threads", str(self._config.threads)]
         logger.debug("Running diamond: %s", " ".join(cmd))
         try:
             subprocess.run(

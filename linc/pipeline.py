@@ -19,10 +19,11 @@
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Dict, Iterator, List, Optional
+from typing import Dict, Iterator, List, Optional, Tuple
 
 from .core.entities import (
     CompleteSSN,
@@ -90,6 +91,8 @@ class PipelineConfig:
     # 传给 mcl 的 `-te` 线程数(合并为全图一次mcl调用后, 通过 mcl 自身多线程利用多核); 0 表示不显式指定。纯性能参数, 不影响算法结果, 已在
     # `_check_config_consistency` 中排除, 不参与 resume/append 的参数一致性校验(修改线程数不应触发强制重算)。
     threads: int = 0
+    # 组内自比对并发基因组数: 0 表示按可用核数自动分配(不超过总线程预算), 1 表示串行, >1 为显式并发数。纯性能参数, 不影响算法结果。
+    intra_workers: int = 0
     # 搜索阶段(mmseqs/diamond)的 evalue 阈值, 即 aligner 的 -e 参数, 决定"哪些 hit 会被搜出来"。语义参数, 影响结果,
     # 纳入一致性校验(不加进 non_semantic_fields)。
     search_evalue: float = 1e-5
@@ -248,7 +251,7 @@ class Pipeline:
             return False
         current_config = asdict(self._config)
         # 纯性能/调试参数(不影响算法结果), 修改它们不应触发 ConfigMismatchError 或强制重算。
-        non_semantic_fields = {"threads", "dump_raw_hits", "keep_intermediate"}
+        non_semantic_fields = {"threads", "intra_workers", "dump_raw_hits", "keep_intermediate"}
         mismatched = {}
         for key, cur_val in current_config.items():
             if key in non_semantic_fields:
@@ -301,10 +304,27 @@ class Pipeline:
             if genome.status == GenomeStatus.LOADED
         }
 
-    def _run_intra(self, loaded_genomes: Dict[str, Genome]) -> Dict[str, GenomeIntraResult]:
+    def _resolve_intra_parallelism(self, n_genomes: int) -> Tuple[int, int]:
+        """根据总线程预算与基因组数量决定组内自比对并发度 `(workers, per_worker_threads)`。"""
         config = self._config
-        intra_stage = IntraGenomeStage(
-            aligner=self._aligner,
+        if n_genomes <= 1 or config.intra_workers == 1 or not hasattr(self._aligner, "with_threads"):
+            return 1, config.threads
+        total_threads = config.threads if config.threads > 0 else (os.cpu_count() or 1)
+        if config.intra_workers > 1:
+            workers = min(n_genomes, config.intra_workers)
+        else:
+            # 默认为每个并发基因组保留 4 线程(如 8 核 -> 2x4, 16 核 -> 4x4),
+            # 兼顾 MMseqs2/DIAMOND 的单进程多核效率并避免过多并发子进程争抢内存带宽。
+            workers = min(n_genomes, total_threads // 4)
+            if workers < 2:
+                return 1, config.threads
+        per_worker_threads = max(1, total_threads // workers)
+        return workers, per_worker_threads
+
+    def _make_intra_stage(self, aligner) -> IntraGenomeStage:
+        config = self._config
+        return IntraGenomeStage(
+            aligner=aligner,
             clustering=self._clustering_for_intra,
             cutoff_i=config.cutoff_i,
             cutoff_ii=config.cutoff_ii,
@@ -314,16 +334,46 @@ class Pipeline:
             cleanup_intermediate=not config.keep_intermediate,
             edge_completion_mode=config.edge_completion_mode,
         )
-        results: Dict[str, GenomeIntraResult] = {}
+
+    def _run_intra(self, loaded_genomes: Dict[str, Genome]) -> Dict[str, GenomeIntraResult]:
         total = len(loaded_genomes)
-        for idx, (genome_id, genome) in enumerate(loaded_genomes.items(), start=1):
-            result = intra_stage.run(genome)
-            results[genome_id] = result
-            logger.info(
-                "Intra [%d/%d] %s: %d genes -> %d representatives",
-                idx, total, genome_id, result.n_genes, result.n_representatives,
-            )
-        self._intra_stats.update(intra_stage.genome_stats)
+        workers, per_worker_threads = self._resolve_intra_parallelism(total)
+        if workers <= 1:
+            intra_stage = self._make_intra_stage(self._aligner)
+            results: Dict[str, GenomeIntraResult] = {}
+            for idx, (genome_id, genome) in enumerate(loaded_genomes.items(), start=1):
+                result = intra_stage.run(genome)
+                results[genome_id] = result
+                logger.info(
+                    "Intra [%d/%d] %s: %d genes -> %d representatives",
+                    idx, total, genome_id, result.n_genes, result.n_representatives,
+                )
+            self._intra_stats.update(intra_stage.genome_stats)
+            return results
+
+        worker_aligner = self._aligner.with_threads(per_worker_threads)
+        logger.debug(
+            "Running IntraGenomeStage concurrently: %d workers x %d threads/worker (%d genomes)",
+            workers, per_worker_threads, total,
+        )
+
+        def _run_one(item: Tuple[str, Genome]) -> Tuple[str, GenomeIntraResult, Dict[str, object]]:
+            gid, genome = item
+            stage = self._make_intra_stage(worker_aligner)
+            res = stage.run(genome)
+            return gid, res, stage.genome_stats[gid]
+
+        results = {}
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for idx, (genome_id, result, stats) in enumerate(
+                pool.map(_run_one, loaded_genomes.items()), start=1
+            ):
+                results[genome_id] = result
+                self._intra_stats[genome_id] = stats
+                logger.info(
+                    "Intra [%d/%d] %s: %d genes -> %d representatives",
+                    idx, total, genome_id, result.n_genes, result.n_representatives,
+                )
         return results
 
     def _run_join(

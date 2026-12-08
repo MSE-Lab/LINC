@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Iterator, List, Optional, Sequence
 
 from ...core.entities import AlignmentResult, Gene
@@ -90,6 +90,12 @@ class MMseqsAligner:
                 "(recommended: conda install -c bioconda mmseqs2), or that the right "
                 "conda environment is activated."
             )
+
+    def with_threads(self, threads: int) -> "MMseqsAligner":
+        """返回仅调整线程数的轻量副本(共享相同 work_dir/参数, 不重复校验可执行文件)。"""
+        clone = MMseqsAligner.__new__(MMseqsAligner)
+        clone._config = replace(self._config, threads=threads)
+        return clone
 
     @staticmethod
     def _write_fasta(genes: Sequence[Gene], path: str) -> None:
@@ -364,6 +370,8 @@ class MMseqsAligner:
             "--format-output", _FORMAT_OUTPUT,
             "-v", "1",
         ]
+        if self._config.threads > 0:
+            convert_cmd += ["--threads", str(self._config.threads)]
         cmds += [search_cmd, convert_cmd]
 
         for cmd in cmds:
