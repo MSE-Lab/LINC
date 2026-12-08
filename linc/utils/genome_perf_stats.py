@@ -12,6 +12,8 @@ import logging
 import os
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
+from .io import atomic_write_tsv
+
 logger = logging.getLogger(__name__)
 
 FILE_NAME = "genome_perf_stats.tsv"
@@ -49,8 +51,10 @@ def _fmt(value: Any) -> str:
     return str(value)
 
 
-def _clean(text: str) -> str:
-    return text.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+def _clean(text: Any) -> str:
+    if text is None:
+        return ""
+    return str(text).replace("\t", " ").replace("\n", " ").replace("\r", " ")
 
 
 def build_genome_perf_rows(
@@ -136,17 +140,5 @@ def read_genome_perf_stats(path: str) -> Dict[str, Row]:
 
 def write_genome_perf_stats(path: str, rows: Mapping[str, Row]) -> str:
     """按 genome_id 排序原子写出(先写 `.tmp` 再 `os.replace`), 缺失的列留空; 返回 path。"""
-    tmp_path = path + ".tmp"
-    lines: List[str] = ["\t".join(COLUMNS)]
-    for genome_id in sorted(rows):
-        row = rows[genome_id]
-        lines.append("\t".join(_clean(row.get(column, "")) for column in COLUMNS))
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines) + "\n")
-        os.replace(tmp_path, path)
-    except BaseException:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
-    return path
+    ordered_rows = (rows[genome_id] for genome_id in sorted(rows))
+    return atomic_write_tsv(path, COLUMNS, ordered_rows, cell_formatter=_clean)
