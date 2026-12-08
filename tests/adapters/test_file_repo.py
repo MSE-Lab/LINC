@@ -126,9 +126,8 @@ def test_saved_state_file_is_gzip_compressed(tmp_path):
     assert compressed_size < raw_pickle_size
 
 
-def test_load_falls_back_to_plain_pickle_for_legacy_uncompressed_files(tmp_path):
-    """向后兼容: 本次改动之前写入的旧版非压缩pickle文件仍应能正常加载,
-    不应被误判为损坏。"""
+def test_load_rejects_uncompressed_plain_pickle(tmp_path):
+    """非 gzip 格式的 pickle 文件应直接判为损坏并抛 StateCorruptedError。"""
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     genome = Genome(genome_id="g1", file_path="g1.faa")
@@ -137,8 +136,8 @@ def test_load_falls_back_to_plain_pickle_for_legacy_uncompressed_files(tmp_path)
         pickle.dump({"g1": genome}, fh)
 
     repo = FileRepository(str(state_dir))
-    loaded = repo.load_genomes()
-    assert loaded["g1"].genome_id == "g1"
+    with pytest.raises(StateCorruptedError):
+        repo.load_genomes()
 
 
 def test_gzip_roundtrip_matches_manual_gzip_write(tmp_path):
@@ -225,21 +224,17 @@ def test_schema_version_mismatch_is_subclass_of_state_corrupted_error(tmp_path):
     assert issubclass(SchemaVersionMismatchError, StateCorruptedError)
 
 
-def test_legacy_file_without_schema_version_marker_loads_with_warning(tmp_path, caplog):
-    """向后兼容: 本次引入 schema_version 标记之前
-    写入的旧版文件(无 `__schema_version__` 包装)不应被判定为版本不兼容,
-    仅打印 warning 并原样按当前版本继续使用。"""
+def test_file_without_schema_version_marker_raises_mismatch(tmp_path):
+    """缺失 `__schema_version__` 信封的状态文件应直接抛出 `SchemaVersionMismatchError`。"""
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     genome = Genome(genome_id="g1", file_path="g1.faa")
-    # 模拟本次改动之前的写入方式: 不包 __schema_version__ 包装, 直接 pickle
-    # 原始数据。
     with gzip.open(state_dir / "genomes.pkl", "wb") as fh:
         pickle.dump({"g1": genome}, fh)
 
     repo = FileRepository(str(state_dir))
-    loaded = repo.load_genomes()
-    assert loaded["g1"].genome_id == "g1"
+    with pytest.raises(SchemaVersionMismatchError):
+        repo.load_genomes()
 
 
 def test_run_id_is_persisted_and_reused_across_saves(tmp_path):
@@ -671,7 +666,7 @@ def test_state_files_are_written_with_configured_gzip_level(tmp_path, monkeypatc
     repo.save_genomes({"g1": Genome(genome_id="g1", file_path="g1.faa")})
     repo.commit_state_batch({"config": {"k": 1}})
 
-    assert FileRepository.GZIP_COMPRESS_LEVEL == 3
+    assert FileRepository.GZIP_COMPRESS_LEVEL == 1
     # 1 个基因组分片 + 1 个 genomes 清单 + 1 个 config = 3 次 gzip 写入
     assert seen_levels == [FileRepository.GZIP_COMPRESS_LEVEL] * 3
     assert FileRepository(str(state_dir)).load_config() == {"k": 1}
@@ -848,8 +843,8 @@ def test_sharded_missing_or_corrupted_shard_raises_state_corrupted_error(tmp_pat
         FileRepository(str(state_dir)).load_genomes()
 
 
-def test_sharded_backward_compatible_with_legacy_monolithic_file_and_empty_dict(tmp_path):
-    """旧版单文件 genomes.pkl 仍可正常加载, 再次保存自动切换为分片; 空字典存取与只读模式正常。"""
+def test_sharded_rejects_monolithic_file_and_handles_empty_dict(tmp_path):
+    """非分片单文件 genomes.pkl 应抛出 StateCorruptedError; 空字典存取与只读模式正常。"""
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     legacy_genome = Genome(genome_id="G00001", file_path="a.faa")
@@ -863,13 +858,12 @@ def test_sharded_backward_compatible_with_legacy_monolithic_file_and_empty_dict(
         )
 
     reader = FileRepository(str(state_dir), read_only=True)
-    loaded = reader.load_genomes()
-    assert loaded["G00001"].genome_id == "G00001"
-    assert not (state_dir / "genomes").exists()
+    with pytest.raises(StateCorruptedError):
+        reader.load_genomes()
 
-    # 写入后自动转为分片布局
+    # 正常写入分片布局并验证只读读取
     writer = FileRepository(str(state_dir))
-    writer.save_genomes(loaded)
+    writer.save_genomes({"G00001": legacy_genome})
     assert len(list((state_dir / "genomes").glob("*.pkl"))) == 1
     assert FileRepository(str(state_dir), read_only=True).load_genomes()["G00001"].genome_id == "G00001"
 

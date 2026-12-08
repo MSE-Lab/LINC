@@ -20,7 +20,6 @@ classifiers = [
 ]
 keywords = ["comparative-genomics", "pan-genome", "orthology", "clustering", "mcl", "ssn"]
 dependencies = [
-    "numpy>=1.24",
     "networkx>=3.0",
     "typer>=0.9.0",
 ]

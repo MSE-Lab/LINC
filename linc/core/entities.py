@@ -17,7 +17,7 @@ class GenomeStatus(str, Enum):
     FAILED = "failed"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Gene:
     """基因实体。
 
@@ -50,7 +50,7 @@ class Genome:
     source_file_name: str = ""
 
 
-@dataclass
+@dataclass(slots=True)
 class AlignmentResult:
     """一次两两比对的结果记录(来自 MMseqs2/DIAMOND 等比对引擎)。
 
@@ -116,7 +116,7 @@ def passes_inclusion_cutoff(
     return hit.identity >= cutoff_i and coverage_for_mode(hit, cov_mode) >= cutoff_c
 
 
-@dataclass
+@dataclass(slots=True)
 class Cluster:
     """基因组内或全局代表库中的一个簇。"""
 
@@ -126,7 +126,7 @@ class Cluster:
     active: bool = True   # 被合并后的旧簇标记为 False,而非物理删除(便于追溯)
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class SSNEdge:
     """序列相似性网络(SSN)中的一条边。
 
@@ -168,16 +168,15 @@ class SSNEdge:
         """根据指定模式计算边权重。
 
         Args:
-            mode: "identity"(含兼容别名 "identity_only") |
-                "coverage"(含兼容别名 "coverage_only") |
+            mode: "identity" | "coverage" |
                 "identity_x_coverage"(默认, identity*coverage) |
                 "identity_coverage_weighted"(alpha*identity + (1-alpha)*coverage) |
                 "bitscore"(原始值, 不做归一化, 调用方需自行决定是否/如何归一化)。
             alpha: 仅 mode="identity_coverage_weighted" 时生效, 默认 0.5。
         """
-        if mode in ("identity", "identity_only"):
+        if mode == "identity":
             return self.identity
-        if mode in ("coverage", "coverage_only"):
+        if mode == "coverage":
             return self.coverage
         if mode == "identity_coverage_weighted":
             return alpha * self.identity + (1 - alpha) * self.coverage
@@ -201,8 +200,7 @@ class SSNEdge:
         return hash(self._pair_key())
 
 
-# SSNEdge.weight() 支持的合法 mode 取值(用于 CLI --edge-weight-mode 的参数校验, 不包含向后兼容别名
-# identity_only/coverage_only, 对外只暴露这5个正式名称)。
+# SSNEdge.weight() 支持的合法 mode 取值(用于 CLI --edge-weight-mode 的参数校验)。
 VALID_EDGE_WEIGHT_MODES = (
     "identity",
     "coverage",
@@ -212,7 +210,7 @@ VALID_EDGE_WEIGHT_MODES = (
 )
 
 
-@dataclass
+@dataclass(slots=True)
 class LocalCluster:
     """基因组内自聚类(Step2)产生的一个局部簇。
 
@@ -400,7 +398,7 @@ class CompleteSSN:
     edge_completion_mode: str = EDGE_COMPLETION_REPRESENTATIVE_MEMBER
 
 
-@dataclass
+@dataclass(slots=True)
 class OrthologFamily:
     """最终输出的直系同源基因家族(由 MCL 细分 SSN 连通分量得到)。"""
 

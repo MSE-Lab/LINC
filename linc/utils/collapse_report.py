@@ -13,10 +13,10 @@
 
 只在 family_mode=collapsed 且本次实际计算了折叠映射时才有内容; 空映射不写文件。
 """
-import os
 from typing import Dict, List, Mapping, Optional, Sequence
 
 from ..engine.collapse import CollapseRecord
+from .io import atomic_write_tsv
 
 COLLAPSE_MAP_FILENAME = "collapse_map.tsv"
 
@@ -81,16 +81,4 @@ def _cell(value: object) -> str:
 
 def write_collapse_map(rows: List[Dict[str, object]], path: str) -> str:
     """原子写出 TSV(先写 `.tmp` 再 `os.replace`, 不加 fsync), 返回 `path`。"""
-    tmp_path = path + ".tmp"
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            fh.write("\t".join(COLUMNS) + "\n")
-            for row in rows:
-                fh.write("\t".join(_cell(row.get(column)) for column in COLUMNS) + "\n")
-        os.replace(tmp_path, path)
-    except BaseException:
-        # 写入或改名失败时清理残留的 .tmp, 异常原样抛出
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
-    return path
+    return atomic_write_tsv(path, COLUMNS, rows, cell_formatter=_cell)

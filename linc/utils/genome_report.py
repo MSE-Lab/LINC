@@ -16,6 +16,7 @@ from typing import Dict, Iterable, List, Optional, Sequence
 
 from ..core.entities import GenomeStatus
 from ..pan.analysis import PAN_CATEGORIES, build_gene_to_genome, classify_family
+from .io import atomic_write_tsv
 
 GENOME_REPORT_FILENAME = "genome_report.tsv"
 
@@ -172,22 +173,6 @@ def _apply_flags(rows: List[Dict[str, object]]) -> None:
         row["flags"] = ";".join(flags)
 
 
-def _cell(value: object) -> str:
-    return "" if value is None else str(value)
-
-
 def write_genome_report(rows: List[Dict[str, object]], path: str) -> str:
     """原子写出 TSV(先写 `.tmp` 再 `os.replace`, 不加 fsync), 返回 `path`。"""
-    tmp_path = path + ".tmp"
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            fh.write("\t".join(COLUMNS) + "\n")
-            for row in rows:
-                fh.write("\t".join(_cell(row.get(column)) for column in COLUMNS) + "\n")
-        os.replace(tmp_path, path)
-    except BaseException:
-        # 写入或改名失败时清理残留的 .tmp, 异常原样抛出
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
-    return path
+    return atomic_write_tsv(path, COLUMNS, rows)

@@ -58,20 +58,21 @@ def test_cluster_default_sets_are_independent_and_active_by_default():
 
 def test_ssn_edge_weight_modes():
     edge = SSNEdge(source="g1|1", target="g2|1", identity=0.8, coverage=0.5, bitscore=200.0)
-    # 旧别名(向后兼容)
-    assert edge.weight("identity_only") == 0.8
-    assert edge.weight("coverage_only") == 0.5
-    # 新命名
     assert edge.weight("identity") == 0.8
     assert edge.weight("coverage") == 0.5
     assert edge.weight("identity_x_coverage") == 0.4
     assert edge.weight() == 0.4  # 默认模式与显式指定一致
-    # 新增: identity/coverage 加权平均
+    # identity/coverage 加权平均
     assert edge.weight("identity_coverage_weighted") == 0.65  # 0.5*0.8+0.5*0.5
     assert edge.weight("identity_coverage_weighted", alpha=0.0) == 0.5
     assert edge.weight("identity_coverage_weighted", alpha=1.0) == 0.8
-    # 新增: bitscore 原始值, 不归一化
+    # bitscore 原始值, 不归一化
     assert edge.weight("bitscore") == 200.0
+
+
+def test_core_entities_use_slots():
+    for cls in (Gene, AlignmentResult, SSNEdge, Cluster, LocalCluster, OrthologFamily):
+        assert "__slots__" in cls.__dict__
 
 
 def test_ssn_edge_bitscore_defaults_to_zero_for_backward_compat():

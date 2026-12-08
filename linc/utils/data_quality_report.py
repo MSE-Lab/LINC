@@ -17,6 +17,8 @@ import os
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
+from .io import atomic_write_tsv
+
 logger = logging.getLogger(__name__)
 
 FILE_NAME = "data_quality_report.tsv"
@@ -112,6 +114,8 @@ class QualityEventCollector:
 
 
 def _clean(text: Any) -> str:
+    if text is None:
+        return ""
     return str(text).replace("\t", " ").replace("\n", " ").replace("\r", " ")
 
 
@@ -201,16 +205,4 @@ def read_data_quality_report(path: str) -> List[Row]:
 
 def write_data_quality_report(path: str, rows: Iterable[Row]) -> str:
     """原子写出(先写 `.tmp` 再 `os.replace`), 按给定行序; 没有行时只写表头; 返回 path。"""
-    tmp_path = path + ".tmp"
-    lines: List[str] = ["\t".join(COLUMNS)]
-    for row in rows:
-        lines.append("\t".join(_clean(row.get(column, "")) for column in COLUMNS))
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines) + "\n")
-        os.replace(tmp_path, path)
-    except BaseException:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
-    return path
+    return atomic_write_tsv(path, COLUMNS, rows, cell_formatter=_clean)

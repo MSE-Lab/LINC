@@ -5,7 +5,6 @@
 文件结构: `{"schema_version": 1, "runs": [record, ...]}`。每次成功的 `run`/`--resume`/`-a` 追加一条记录;
 全新 `run` 从空列表重新开始。manifest 缺失或损坏只打 warning 并重新开始, 任何失败都不应中断主流程(由调用方保证)。
 """
-import hashlib
 import json
 import logging
 import os
@@ -16,6 +15,7 @@ from datetime import datetime
 from typing import Dict, Iterable, List, Optional
 
 from .. import __version__ as LINC_VERSION
+from .io import _SHA256_CHUNK_BYTES, atomic_write_json, file_sha256
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,6 @@ _VERSION_COMMANDS: Dict[str, List[str]] = {
     "mcl": ["mcl", "--version"],
 }
 _VERSION_TIMEOUT_SECONDS = 10
-_SHA256_CHUNK_BYTES = 1024 * 1024
 
 
 def get_tool_version(tool: str) -> Optional[str]:
@@ -62,15 +61,6 @@ def collect_tool_versions(aligner_backend: str) -> Dict[str, Optional[str]]:
         aligner_backend: get_tool_version(aligner_backend),
         "mcl": get_tool_version("mcl"),
     }
-
-
-def file_sha256(path: str) -> str:
-    """流式计算文件 sha256(十六进制)。"""
-    digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(_SHA256_CHUNK_BYTES), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def build_input_manifest(file_paths: Iterable[str]) -> List[dict]:
@@ -144,17 +134,7 @@ def load_manifest(path: str) -> dict:
 
 def write_manifest_atomic(path: str, data: dict) -> None:
     """先写 `.tmp` 再 `os.replace`, 不加 fsync(运行元数据不是恢复所需状态)。"""
-    tmp_path = path + ".tmp"
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-            fh.write("\n")
-        os.replace(tmp_path, path)
-    except BaseException:
-        # 写入或改名失败时清理残留的 .tmp, 异常原样抛出
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
+    atomic_write_json(path, data)
 
 
 def append_run_record(output_dir: str, record: dict, *, fresh: bool) -> str:

@@ -17,7 +17,6 @@ import logging
 import os
 import time
 from collections import defaultdict
-from datetime import datetime
 from typing import Dict, List, Optional, Set
 
 from ..core.entities import (
@@ -30,14 +29,6 @@ from ..core.entities import (
     IncrementalResult,
     SSNEdge,
     passes_inclusion_cutoff,
-)
-from ..core.events import (
-    ClusterCreated,
-    ClusterMerged,
-    DomainEvent,
-    EventBus,
-    GenomeJoined,
-    RepresentativeAdded,
 )
 from ..ports.aligner_port import AlignerPort
 
@@ -55,7 +46,6 @@ class GlobalJoinStage:
         cutoff_c: float = 0.5,
         cov_mode: int = COV_MODE_BIDIRECTIONAL,
         max_per_cluster: int = 5,
-        event_bus: Optional[EventBus] = None,
         cleanup_intermediate: bool = True,
         dump_raw_hits: Optional[str] = None,
         touch_evalue: Optional[float] = None,
@@ -65,7 +55,6 @@ class GlobalJoinStage:
         cutoff_i / cutoff_c / cov_mode: 纳入判据, 只有通过它的 hit 才参与合并决策。
         cutoff_ii: 高置信阈值; identity >= cutoff_ii 且 coverage >= cutoff_c 才算高置信依附。
         max_per_cluster: 每个全局簇最多保留的代表数。
-        event_bus: 可选的领域事件总线。
         cleanup_intermediate: 为 True 时每次 join 搜索后删除 `search_join` 中间目录。
         dump_raw_hits: 调试用, 非空时把 cutoff 过滤前的全部原始 hit 落盘到该目录。
         touch_evalue: 接触判据的 evalue 上限; None 表示最宽松(所有返回的 hit 都算接触)。
@@ -77,7 +66,6 @@ class GlobalJoinStage:
         self._cutoff_c = cutoff_c
         self._cov_mode = cov_mode
         self._max_per_cluster = max_per_cluster
-        self._event_bus = event_bus
         self._cluster_counter = 0
         # search() 落盘的中间文件(search_join/) 结果已转存进 IncrementalResult, 默认用完即删。
         self._cleanup_intermediate = cleanup_intermediate
@@ -152,17 +140,6 @@ class GlobalJoinStage:
                 "Join [%d/%d] %s: %d clusters, %d representatives",
                 idx, total, genome_id,
                 global_lib.n_active_clusters, global_lib.n_representatives,
-            )
-            self._publish(
-                GenomeJoined(
-                    timestamp=_now(),
-                    payload={
-                        "genome_id": genome_id,
-                        "n_local_representatives": intra.n_representatives,
-                        "n_global_clusters_so_far": global_lib.n_active_clusters,
-                        "n_global_representatives_so_far": global_lib.n_representatives,
-                    },
-                )
             )
 
         for genome_id, cluster_ids in inherited_touching.items():
@@ -344,12 +321,6 @@ class GlobalJoinStage:
             cluster_id = self._new_cluster_id()
             global_lib.add_new_cluster(cluster_id, rep_gene)
             self._cur_stats["n_new_clusters"] += 1
-            self._publish(
-                ClusterCreated(
-                    timestamp=_now(),
-                    payload={"cluster_id": cluster_id, "representative": rep_gene.gene_id},
-                )
-            )
             return
 
         if len(hit_by_cluster) == 1:
@@ -366,12 +337,6 @@ class GlobalJoinStage:
                 cluster = global_lib.get_cluster(cluster_id)
                 if len(cluster.representative_ids) < self._max_per_cluster:
                     global_lib.add_representative(cluster_id, rep_gene)
-                    self._publish(
-                        RepresentativeAdded(
-                            timestamp=_now(),
-                            payload={"cluster_id": cluster_id, "representative": rep_gene.gene_id},
-                        )
-                    )
                 else:
                     global_lib.add_member_only(cluster_id, rep_gene)
             return
@@ -394,27 +359,8 @@ class GlobalJoinStage:
             global_lib.add_member_only(merged_id, rep_gene)
         else:
             global_lib.merge_clusters(cluster_ids, merged_id, new_representative=rep_gene)
-        self._publish(
-            ClusterMerged(
-                timestamp=_now(),
-                payload={
-                    "merged_cluster_id": merged_id,
-                    "source_cluster_ids": cluster_ids,
-                    "triggered_by": rep_gene.gene_id,
-                    "new_representative_added": not any_cutoff_ii,
-                },
-            )
-        )
 
     def _new_cluster_id(self) -> str:
         cluster_id = f"global|cluster_{self._cluster_counter}"
         self._cluster_counter += 1
         return cluster_id
-
-    def _publish(self, event: DomainEvent) -> None:
-        if self._event_bus is not None:
-            self._event_bus.publish(event)
-
-
-def _now() -> datetime:
-    return datetime.now()

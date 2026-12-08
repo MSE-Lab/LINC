@@ -43,7 +43,6 @@ from ..core.entities import (
     SSNEdge,
     passes_inclusion_cutoff,
 )
-from ..core.events import DomainEvent, EventBus
 from ..ports.aligner_port import AlignerPort
 from .hit_selection import best_hit_by_pair
 
@@ -58,7 +57,6 @@ class SSNBuilderStage:
         aligner: AlignerPort,
         edge_completion_mode: str = EDGE_COMPLETION_REPRESENTATIVE_MEMBER,
         mega_cluster_warning_threshold: Optional[int] = None,
-        event_bus: Optional[EventBus] = None,
         cutoff_i: float = 0.5,
         cutoff_c: float = 0.5,
         cov_mode: int = COV_MODE_BIDIRECTIONAL,
@@ -72,7 +70,6 @@ class SSNBuilderStage:
             intra 阶段已有的代表-成员 hit) / full(再补同簇成员-成员边与跨基因组
             成员边, 需要发起新比对)。
         mega_cluster_warning_threshold: 全局簇成员数超过该值时打 warning; None 表示不检查。
-        event_bus: 可选的领域事件总线。
         cutoff_i / cutoff_c / cov_mode: 纳入判据, 与 IntraGenomeStage/GlobalJoinStage 保持一致,
             补边产生的边也必须通过它, 避免混入弱边改变 MCL 看到的权重分布。
         cleanup_intermediate: full 模式下搜索落盘的中间目录是否用完即删。
@@ -87,7 +84,6 @@ class SSNBuilderStage:
         # 关联边, full 模式下也不为其发起跨基因组比对。
         self._collapsed_genes: Set[str] = set(collapsed_genes or ())
         self._mega_cluster_warning_threshold = mega_cluster_warning_threshold
-        self._event_bus = event_bus
         # full 模式下 search()落盘的中间文件(search_full_to_*/) 结果已转存进 CompleteSSN, 默认用完即删。
         self._cleanup_intermediate = cleanup_intermediate
         # 修复补边阶段复用/新发起比对产生的边, 必须与 IntraGenomeStage/GlobalJoinStage 一样统一走 passes_inclusion_cutoff()
@@ -463,10 +459,8 @@ class SSNBuilderStage:
     def _count_cross_genome_pairs(
         members_by_genome: Dict[str, List[str]], genome_ids: List[str]
     ) -> int:
-        counts = [len(members_by_genome[gid]) for gid in genome_ids]
-        total = sum(counts)
-        return (total * total - sum(c * c for c in counts)) // 2
-
-    def _publish(self, event: DomainEvent) -> None:
-        if self._event_bus is not None:
-            self._event_bus.publish(event)
+        total = 0
+        for i, genome_a in enumerate(genome_ids):
+            for genome_b in genome_ids[i + 1:]:
+                total += len(members_by_genome[genome_a]) * len(members_by_genome[genome_b])
+        return total

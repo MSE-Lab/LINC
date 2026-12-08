@@ -29,7 +29,6 @@
 """
 import logging
 import time
-from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
 import networkx as nx
@@ -42,7 +41,6 @@ from ..core.entities import (
     LocalCluster,
     passes_inclusion_cutoff,
 )
-from ..core.events import ClusterCreated, DomainEvent, EventBus
 from ..ports.aligner_port import AlignerPort
 from ..ports.clustering_port import ClusteringPort
 from .hit_selection import best_hit_by_pair
@@ -68,7 +66,6 @@ class IntraGenomeStage:
         cutoff_c: float = 0.5,
         cov_mode: int = COV_MODE_BIDIRECTIONAL,
         max_per_cluster: int = 5,
-        event_bus: Optional[EventBus] = None,
         cleanup_intermediate: bool = True,
         edge_completion_mode: str = "representative_member",
     ) -> None:
@@ -79,7 +76,6 @@ class IntraGenomeStage:
         cutoff_ii: “簇内足够相似”的 identity 阈值, 与 cutoff_c 一起用于判定簇是否整体均质以及
             成员是否已被某个代表覆盖。
         max_per_cluster: 每个非均质局部簇最多选出的代表数。
-        event_bus: 可选, 用于发布 `ClusterCreated` 事件。
         cleanup_intermediate: 为 True 时自比对结束后删除 `search_intra_self` 中间目录;
             设为 False 可保留以便调试。
         edge_completion_mode: 决定持久化的 `pairwise_hits` 裁剪范围(none 不保留;
@@ -92,7 +88,6 @@ class IntraGenomeStage:
         self._cutoff_c = cutoff_c
         self._cov_mode = cov_mode
         self._max_per_cluster = max_per_cluster
-        self._event_bus = event_bus
         # pairwise_hits 按 edge_completion_mode 裁剪——none 模式下游完全不读取该数据, 无需收集; representative_member
         # 模式只需"至少一端是局部代表"的子集; 只有 full 模式才需要全量(供同局部簇内成员-成员边复用)。
         self._edge_completion_mode = edge_completion_mode
@@ -186,19 +181,6 @@ class IntraGenomeStage:
                 )
             )
             local_representatives.extend(representative_ids)
-
-            self._publish(
-                ClusterCreated(
-                    timestamp=_now(),
-                    payload={
-                        "genome_id": genome.genome_id,
-                        "cluster_id": cluster_id,
-                        "member_count": len(member_ids),
-                        "representative_count": len(representative_ids),
-                        "is_orphan": is_orphan,
-                    },
-                )
-            )
 
         pairwise_hits = self._trim_pairwise_hits(pairwise_hits, local_representatives)
 
@@ -347,11 +329,3 @@ class IntraGenomeStage:
             for hit in pairwise_hits
             if hit.query_id in representative_set or hit.subject_id in representative_set
         ]
-
-    def _publish(self, event: DomainEvent) -> None:
-        if self._event_bus is not None:
-            self._event_bus.publish(event)
-
-
-def _now() -> datetime:
-    return datetime.now()
