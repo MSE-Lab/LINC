@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, UPGMA]
   pull_request:
-    branches: [main]
+    branches: [main, UPGMA]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -16,10 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # 单元测试不依赖 157 MB 的 testdatasets/, 跳过拉取以加速 CI 启动
           sparse-checkout: |
             linc
             tests
+            pyproject.toml
+            README.md
 
       - uses: actions/setup-python@v5
         with:
@@ -41,11 +42,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # e2e 仅使用 testdatasets/ecoli32 的真实大肠杆菌子集, 跳过 str30 / OrthoFinder
           sparse-checkout: |
             linc
             tests
             testdatasets/ecoli32
+            pyproject.toml
+            environment.yml
+            README.md
 
       - uses: mamba-org/setup-micromamba@v2
         with:
@@ -57,9 +60,8 @@ jobs:
 
       - name: Verify external binaries
         run: |
-          mmseqs version
           diamond version
-          mcl --version
+          mmseqs version
 
       - name: Run real-data end-to-end tests
         run: pytest -m e2e
