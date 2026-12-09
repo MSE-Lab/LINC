@@ -55,6 +55,42 @@ def test_cladistic_same_species_inparalog_vs_outparalog() -> None:
     assert (0, 2) not in g
 
 
+def test_species_specific_inparalog_without_cross_species_anchor_is_retained() -> None:
+    nsp = [frozenset({0}), frozenset({0})]
+    raw = [(0, 1, 0.9)]
+
+    g = _edge_dict(build_reciprocal_relative_graph(2, nsp, raw, rmin_cutoff=0.7))
+
+    assert set(g) == {(0, 1)}
+    assert math.isclose(g[(0, 1)], 1.0)
+
+
+def test_single_genome_weak_inparalog_edge_is_still_pruned() -> None:
+    nsp = [frozenset({0}), frozenset({0}), frozenset({0})]
+    raw = [(0, 1, 0.9), (0, 2, 0.5)]
+
+    g = _edge_dict(build_reciprocal_relative_graph(3, nsp, raw, rmin_cutoff=0.7))
+
+    assert set(g) == {(0, 1)}
+
+
+def test_same_species_edge_with_cross_species_anchors_keeps_existing_weight() -> None:
+    nsp = [frozenset({0}), frozenset({0}), frozenset({1}), frozenset({1}), frozenset({0})]
+    raw = [
+        (0, 1, 0.8),
+        (0, 2, 0.7),
+        (1, 2, 0.8),
+        (0, 3, 0.95),
+        (1, 3, 0.85),
+        (4, 2, 0.9),
+        (4, 3, 1.0),
+    ]
+
+    g = _edge_dict(build_reciprocal_relative_graph(5, nsp, raw, rmin_cutoff=0.7))
+
+    assert math.isclose(g[(0, 1)], 0.8 / math.sqrt(0.95 * 0.85), rel_tol=0.0, abs_tol=1e-12)
+
+
 def test_cosine_reweight_suppresses_chimera_bridge() -> None:
     # Two 4-cliques {0,1,2,3} and {4,5,6,7} with weight 1.0, joined by one bridge (3, 4) of weight 1.0
     edges = []

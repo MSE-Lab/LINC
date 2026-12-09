@@ -19,7 +19,7 @@
    - **Cross-species / multi-genome edges**: normalized against each node's best hit per target species ($\mathrm{best}(u, B)=1$ when $B \in S_u$):
      $$r_u = \frac{1}{|S_v|}\sum_{B\in S_v}\frac{\mathrm{BSR}(u,v)}{\mathrm{best}(u,B)}, \qquad r_v = \frac{1}{|S_u|}\sum_{A\in S_u}\frac{\mathrm{BSR}(u,v)}{\mathrm{best}(v,A)}$$
      Pruned iff $\min(r_u, r_v) < 0.7$, weighted by $w_0 = \sqrt{r_u r_v}$.
-   - **Same-species in-paralogs (1-line cladistic rule)**: kept iff $\mathrm{BSR}(u,v) \ge \min\text{-cross-RBH}(u)$ (or $v$).
+   - **Same-species in-paralogs (1-line cladistic rule)**: an edge is kept when its BSR meets either endpoint's threshold: the minimum cross-species RBH BSR, or the minimum best cross-species BSR if no RBH exists. If an endpoint has no cross-species hits, its fallback threshold is `rmin_cutoff` times its strongest same-species BSR.
    - **1-step zero-hyperparameter Cosine reweighting**: $w'(u,v) = \sqrt{w_0(u,v)\cdot \cos(u,v)}$ (self-inclusive diagonal $1.0$) suppresses chimeric and shared-domain bridge edges.
    - Because there are **no global parameters**, historical connected components untouched by newly appended genomes remain bit-for-bit invariant.
 4. **Exact Gene-Weighted NNC-UPGMA + Persistent Merge Tree (`linc/upgma.py`, `linc/state.py`)**

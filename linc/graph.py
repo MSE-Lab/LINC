@@ -29,6 +29,8 @@ def build_reciprocal_relative_graph(
     Properties:
       - Zero molecular clock and zero global parameters.
       - Historical species pairs remain 100% invariant when new genomes are appended.
+      - Unanchored same-species in-paralogs use a relative fallback threshold
+        based on their strongest same-species hit.
       - Deterministic tie-breaking via canonical integer node indices (sorted by seq_hash).
     """
     edge_list: List[Edge] = [
@@ -40,11 +42,16 @@ def build_reciprocal_relative_graph(
     # 1. Best cross-species hit per (node, other_species)
     best_other: Dict[Tuple[int, int], float] = {}
     best_partner: Dict[Tuple[int, int], int] = {}
+    best_same = [0.0] * n
 
     for u, v, w in edge_list:
         su = node_species[u]
         sv = node_species[v]
         if len(su) == 1 and su == sv:
+            if w > best_same[u]:
+                best_same[u] = w
+            if w > best_same[v]:
+                best_same[v] = w
             continue
         for b in sv:
             if b in su:
@@ -83,16 +90,25 @@ def build_reciprocal_relative_graph(
                     min_rbh[v] = w
                 break
 
+    same_threshold = [0.0] * n
+    reference = [0.0] * n
+    for u in range(n):
+        if min_rbh[u] < math.inf:
+            same_threshold[u] = min_rbh[u]
+        elif min_best_cross[u] < math.inf:
+            same_threshold[u] = min_best_cross[u]
+        else:
+            same_threshold[u] = rmin_cutoff * best_same[u]
+        reference[u] = max_cross[u] if min_best_cross[u] < math.inf else best_same[u]
+
     # 3. Score & prune edges
     out: List[Edge] = []
     for u, v, bsr in edge_list:
         su = node_species[u]
         sv = node_species[v]
         if len(su) == 1 and su == sv:
-            tu = min_rbh[u] if min_rbh[u] < math.inf else min_best_cross[u]
-            tv = min_rbh[v] if min_rbh[v] < math.inf else min_best_cross[v]
-            if bsr >= tu or bsr >= tv:
-                denom = math.sqrt(max(1e-9, max(bsr, max_cross[u]) * max(bsr, max_cross[v])))
+            if bsr >= same_threshold[u] or bsr >= same_threshold[v]:
+                denom = math.sqrt(max(1e-9, max(bsr, reference[u]) * max(bsr, reference[v])))
                 wt = min(1.0, bsr / denom)
                 if wt >= _MIN_WEIGHT:
                     out.append((u, v, wt))
